@@ -534,6 +534,12 @@ Use `printf '%s'`, not `echo`: a trailing newline would become part of the hashe
 
 > **Warning:** with only the hash, the operator cannot check the password: the length and character rules that apply to `password` are skipped, and a hash of a weak password is accepted. Choosing a strong password is up to whoever creates it. SHA-256 is a fast, unsalted hash, so a short or common password can be recovered from the hash by anyone who can read the Secret: use a long random password, and keep the same access control on the Secret as for a plain password.
 
+#### Password Secrets synced from a secret store
+
+A password Secret can be created and kept up to date by another controller, such as GKE's Secret Manager sync (`SecretSync`), the External Secrets Operator or the Secrets Store CSI driver's sync, so that a password rotated in the external store reaches Valkey without anyone editing the Secret.
+
+The operator adds its finalizer and labels to every Secret a `User` lists, and an owner reference to the `User`. That reference makes the `User` the Secret's controller only when nothing else controls it. A Secret that another controller owns keeps that controller, and the `User` is added as a plain owner, so the other controller can go on updating it. Either way, a change to the Secret's data is applied to the user on every node: the operator watches Secrets by the names in `spec.passwordSecrets`, not by their owner.
+
 #### The sentinel nodes
 
 When a failover instance is created with `spec.sentinel.access.defaultPasswordSecret` left empty, it is set to `sentinel-acl-<name>-default-secret`, and the operator generates that Secret before it starts the sentinel nodes. A client that asks the sentinel nodes for the primary needs this password, as well as the default user's for the primary itself. To use a password of your own, name your Secret in `defaultPasswordSecret` when you create the instance. No password is generated when `spec.sentinel.sentinelReference` points to sentinel nodes the operator does not run, or when the admission webhooks are disabled.
