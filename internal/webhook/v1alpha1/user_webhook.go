@@ -36,7 +36,6 @@ import (
 	"github.com/chideat/valkey-operator/internal/builder"
 	"github.com/chideat/valkey-operator/internal/config"
 	"github.com/chideat/valkey-operator/internal/util"
-	security "github.com/chideat/valkey-operator/pkg/security/password"
 	"github.com/chideat/valkey-operator/pkg/types/user"
 )
 
@@ -171,12 +170,50 @@ func (v *UserCustomValidator) validate(ctx context.Context, oldInst, inst *valke
 		return nil, err
 	}
 
+	// The operator username belongs to the system account. The live ACL update and the
+	// ACL configmap select an account by username, so an ordinary User named operator
+	// would replace the operator's credentials, past the system account checks below.
+	if inst.Spec.Username == user.DefaultOperatorUserName && inst.Spec.AccountType != v1alpha1.SystemAccount {
+		return nil, fmt.Errorf("username %s is reserved for the system account", user.DefaultOperatorUserName)
+	}
+
 	if inst.Spec.AccountType == v1alpha1.SystemAccount {
 		if inst.Spec.Username != user.DefaultOperatorUserName {
 			return nil, fmt.Errorf("system account username must be operator")
 		}
 		if rule.IsACLCommandsDisabled() {
 			return nil, fmt.Errorf("system account must enable acl command")
+		}
+		if len(inst.Spec.PasswordSecrets) == 0 {
+			return nil, fmt.Errorf("password secret can not be empty")
+		}
+		// The operator authenticates with the system account, so it needs a non-empty
+		// plaintext password. Reject unusable secrets here instead of failing later in
+		// the controller. A secret that does not exist yet is left to the controller, as before.
+		for _, passwordSecret := range inst.Spec.PasswordSecrets {
+			if passwordSecret == "" {
+				return nil, fmt.Errorf("password secret can not be empty")
+			}
+			secret := &v1.Secret{}
+			if err := v.apiReader.Get(ctx, types.NamespacedName{
+				Namespace: inst.Namespace,
+				Name:      passwordSecret,
+			}, secret); err != nil {
+				if errors.IsNotFound(err) {
+					continue
+				}
+				return nil, err
+			}
+			if _, hashed := secret.Data[user.PasswordSHA256SecretKey]; hashed {
+				return nil, fmt.Errorf("system account secret %s can not use %s", passwordSecret, user.PasswordSHA256SecretKey)
+			}
+			passwd, err := user.NewPassword(secret)
+			if err != nil {
+				return nil, err
+			}
+			if err := user.RequirePlaintextPassword("system account", passwd); err != nil {
+				return nil, err
+			}
 		}
 		return nil, nil
 	}
@@ -198,7 +235,7 @@ func (v *UserCustomValidator) validate(ctx context.Context, oldInst, inst *valke
 			Name:      passwordSecret,
 		}, secret); err != nil {
 			return nil, err
-		} else if err := security.PasswordValidate(string(secret.Data["password"]), 8, 32); err != nil {
+		} else if err := user.ValidatePasswordSecret(secret); err != nil {
 			return nil, err
 		}
 	}

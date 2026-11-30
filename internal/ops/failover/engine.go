@@ -179,7 +179,8 @@ func (g *RuleEngine) isPasswordChanged(ctx context.Context, inst types.FailoverI
 		logger.Error(err, "failed to get configmap", "configmap", name)
 		return actor.NewResult(CommandRequeue)
 	} else if users, err := acl.LoadACLUsers(ctx, g.client, cm); err != nil {
-		return actor.NewResult(CommandUpdateAccount)
+		logger.Error(err, "load acl users failed", "target", client.ObjectKey{Namespace: inst.GetNamespace(), Name: name})
+		return actor.RequeueWithError(err)
 	} else if users.GetOpUser() == nil {
 		return actor.NewResult(CommandUpdateAccount)
 	} else if !reflect.DeepEqual(users.Encode(true), users.Encode(false)) {

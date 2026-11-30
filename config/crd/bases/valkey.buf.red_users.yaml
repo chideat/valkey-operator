@@ -77,7 +77,8 @@ spec:
                 minLength: 1
                 type: string
               passwordSecrets:
-                description: PasswordSecrets Password secret name, key is password
+                description: PasswordSecrets Password secret names; each Secret holds
+                  either password or password-sha256
                 items:
                   type: string
                 type: array

@@ -38,7 +38,7 @@ type UserSpec struct {
 	Arch core.Arch `json:"arch,omitempty"`
 	// Username (required)
 	Username string `json:"username"`
-	// PasswordSecrets Password secret name, key is password
+	// PasswordSecrets Password secret names; each Secret holds either password or password-sha256
 	PasswordSecrets []string `json:"passwordSecrets,omitempty"`
 	// AclRules acl rules  string
 	AclRules string `json:"aclRules,omitempty"`
