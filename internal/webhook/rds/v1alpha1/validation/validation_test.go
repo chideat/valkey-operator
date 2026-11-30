@@ -27,6 +27,7 @@ import (
 
 	"github.com/chideat/valkey-operator/api/core"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
+	"github.com/chideat/valkey-operator/pkg/types/user"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -460,6 +461,59 @@ var _ = Describe("Valkey Webhook", func() {
 
 			By("Verifying result")
 			Expect(err).NotTo(HaveOccurred())
+		})
+		It("Should reject a password-sha256 secret", func() {
+			const hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+			for name, data := range map[string]map[string][]byte{
+				"valkey-secret-hash-only": {
+					user.PasswordSHA256SecretKey: []byte(hash),
+				},
+				"valkey-secret-hash-and-plain": {
+					user.PasswordSecretKey:       []byte("admin@123"),
+					user.PasswordSHA256SecretKey: []byte(hash),
+				},
+			} {
+				secret := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+					Data:       data,
+				}
+				Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+				DeferCleanup(func() {
+					Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+				})
+
+				err := ValidatePasswordSecret("default", name, k8sClient, nil)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("can not use password-sha256"))
+			}
+		})
+		It("Should reject a secret with an empty or missing password", func() {
+			for name, tc := range map[string]struct {
+				data    map[string][]byte
+				wantErr string
+			}{
+				"valkey-secret-empty": {
+					data:    map[string][]byte{user.PasswordSecretKey: {}},
+					wantErr: "has an empty password",
+				},
+				"valkey-secret-nokey": {
+					data:    map[string][]byte{"username": []byte("default")},
+					wantErr: "missing password or password-sha256",
+				},
+			} {
+				secret := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+					Data:       tc.data,
+				}
+				Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+				DeferCleanup(func() {
+					Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+				})
+
+				err := ValidatePasswordSecret("default", name, k8sClient, nil)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring(tc.wantErr))
+			}
 		})
 	})
 })

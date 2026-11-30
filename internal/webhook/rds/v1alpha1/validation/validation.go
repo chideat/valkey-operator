@@ -24,6 +24,7 @@ import (
 	"github.com/chideat/valkey-operator/api/v1alpha1"
 	"github.com/chideat/valkey-operator/internal/builder/overwrite"
 	security "github.com/chideat/valkey-operator/pkg/security/password"
+	"github.com/chideat/valkey-operator/pkg/types/user"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -128,7 +129,17 @@ func ValidatePasswordSecret(namespace, secretName string, mgrClient client.Reade
 		}, secret); err != nil {
 			return err
 		}
-		return security.PasswordValidate(string(secret.Data["password"]), 8, 32)
+		if _, hashed := secret.Data[user.PasswordSHA256SecretKey]; hashed {
+			return fmt.Errorf("secret %s can not use %s", secretName, user.PasswordSHA256SecretKey)
+		}
+		passwd, err := user.NewPassword(secret)
+		if err != nil {
+			return err
+		}
+		if err := user.RequirePlaintextPassword("sentinel", passwd); err != nil {
+			return err
+		}
+		return security.PasswordValidate(passwd.String(), 8, 32)
 	}
 	return nil
 }

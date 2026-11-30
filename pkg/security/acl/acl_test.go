@@ -212,4 +212,20 @@ func TestLoadACLUsersPasswordChecks(t *testing.T) {
 			t.Errorf("encoded entry %s lost a secret reference", encoded)
 		}
 	})
+
+	t.Run("operator with unusable additional password fails", func(t *testing.T) {
+		for name, badData := range map[string]map[string]string{
+			"hashed":         {"password-sha256": hash1},
+			"empty password": {"password": ""},
+		} {
+			clientset := newClient(t, map[string]map[string]string{
+				"op-plain": {"password": "operator-password"},
+				"op-bad":   badData,
+			})
+			entry := `{"name":"operator","role":"Operator","password":{"secretName":"op-plain"},"additionalPasswords":[{"secretName":"op-bad"}],` + rules + `}`
+			if _, err := LoadACLUsers(ctx, clientset, cm(map[string]string{"operator": entry})); err == nil {
+				t.Errorf("%s: expected an error", name)
+			}
+		}
+	})
 }

@@ -184,12 +184,15 @@ func (v *UserCustomValidator) validate(ctx context.Context, oldInst, inst *valke
 		if rule.IsACLCommandsDisabled() {
 			return nil, fmt.Errorf("system account must enable acl command")
 		}
-		// The operator authenticates with the system account, so it needs the plaintext:
-		// reject a password-sha256 secret here instead of failing later in the controller.
-		// A secret that does not exist yet is left to the controller, as before.
+		if len(inst.Spec.PasswordSecrets) == 0 {
+			return nil, fmt.Errorf("password secret can not be empty")
+		}
+		// The operator authenticates with the system account, so it needs a non-empty
+		// plaintext password. Reject unusable secrets here instead of failing later in
+		// the controller. A secret that does not exist yet is left to the controller, as before.
 		for _, passwordSecret := range inst.Spec.PasswordSecrets {
 			if passwordSecret == "" {
-				continue
+				return nil, fmt.Errorf("password secret can not be empty")
 			}
 			secret := &v1.Secret{}
 			if err := v.apiReader.Get(ctx, types.NamespacedName{
@@ -203,6 +206,13 @@ func (v *UserCustomValidator) validate(ctx context.Context, oldInst, inst *valke
 			}
 			if _, hashed := secret.Data[user.PasswordSHA256SecretKey]; hashed {
 				return nil, fmt.Errorf("system account secret %s can not use %s", passwordSecret, user.PasswordSHA256SecretKey)
+			}
+			passwd, err := user.NewPassword(secret)
+			if err != nil {
+				return nil, err
+			}
+			if err := user.RequirePlaintextPassword("system account", passwd); err != nil {
+				return nil, err
 			}
 		}
 		return nil, nil

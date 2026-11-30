@@ -520,6 +520,41 @@ var _ = Describe("User Webhook", func() {
 				_, err := validator.ValidateCreate(ctx, obj)
 				Expect(err).NotTo(HaveOccurred())
 			})
+
+			It("Should reject a system account with no password secrets or an empty secret name", func() {
+				obj.Spec.AccountType = v1alpha1.SystemAccount
+				obj.Spec.Username = user.DefaultOperatorUserName
+				obj.Spec.AclRules = "allkeys +@all +acl"
+
+				obj.Spec.PasswordSecrets = []string{}
+				_, err := validator.ValidateCreate(ctx, obj)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("password secret can not be empty"))
+
+				obj.Spec.PasswordSecrets = []string{""}
+				_, err = validator.ValidateCreate(ctx, obj)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("password secret can not be empty"))
+			})
+
+			It("Should reject a system account whose existing secret has an empty or missing password", func() {
+				createHashedSecret("test-password-secret-sys-empty", map[string]string{user.PasswordSecretKey: ""})
+				createHashedSecret("test-password-secret-sys-nokey", map[string]string{"username": "operator"})
+
+				obj.Spec.AccountType = v1alpha1.SystemAccount
+				obj.Spec.Username = user.DefaultOperatorUserName
+				obj.Spec.AclRules = "allkeys +@all +acl"
+
+				obj.Spec.PasswordSecrets = []string{"test-password-secret-sys-empty"}
+				_, err := validator.ValidateCreate(ctx, obj)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("has an empty password"))
+
+				obj.Spec.PasswordSecrets = []string{"test-password-secret-sys-nokey"}
+				_, err = validator.ValidateCreate(ctx, obj)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("missing password or password-sha256"))
+			})
 		})
 
 		It("Should validate acl rule is invalid", func() {

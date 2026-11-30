@@ -525,7 +525,7 @@ Use `printf '%s'`, not `echo`: a trailing newline would become part of the hashe
   ```bash
   kubectl -n NAMESPACE patch secret NAME --type=json -p "[
     {\"op\":\"remove\",\"path\":\"/data/password\"},
-    {\"op\":\"add\",\"path\":\"/data/password-sha256\",\"value\":\"$(printf '%s' "$H" | base64 -w0)\"}]"
+    {\"op\":\"add\",\"path\":\"/data/password-sha256\",\"value\":\"$(printf '%s' "$H" | base64 | tr -d '\n')\"}]"
   ```
 
 - It cannot be used where the operator itself has to log in with the password: the operator's own `User` (account type `system`) is rejected, and the sentinel password in `spec.sentinel.access.defaultPasswordSecret` still needs `password`.

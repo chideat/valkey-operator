@@ -288,8 +288,13 @@ func ValidateReservedUsername(inst *v1alpha1.User) error {
 // one as the user's password and the others as its additional passwords, so that all
 // of them are still applied when the pods restart, not only the last one.
 func (r *UserHandler) loadPasswords(ctx context.Context, inst v1alpha1.User) (rules []string, first *user.Password, others []*user.Password, err error) {
-	first = &user.Password{}
+	if len(inst.Spec.PasswordSecrets) == 0 {
+		return nil, nil, nil, fmt.Errorf("password secret can not be empty")
+	}
 	for i, secretName := range inst.Spec.PasswordSecrets {
+		if secretName == "" {
+			return nil, nil, nil, fmt.Errorf("password secret can not be empty")
+		}
 		secret, err := r.k8sClient.GetSecret(ctx, inst.Namespace, secretName)
 		if err != nil {
 			return nil, nil, nil, err
@@ -297,6 +302,11 @@ func (r *UserHandler) loadPasswords(ctx context.Context, inst v1alpha1.User) (ru
 		passwd, err := user.NewPassword(secret)
 		if err != nil {
 			return nil, nil, nil, err
+		}
+		if inst.Spec.AccountType == v1alpha1.SystemAccount {
+			if err := user.ValidateOperatorPassword(passwd); err != nil {
+				return nil, nil, nil, err
+			}
 		}
 		// Never fall back to "nopass": a secret without a usable password fails the User
 		// instead of leaving the account open, even if the validation before was skipped.

@@ -606,9 +606,21 @@ func (n *ValkeyNode) Setup(ctx context.Context, margs ...[]any) (err error) {
 	return
 }
 
+func validateACLPasswordRules(passwords []string) error {
+	for _, p := range passwords {
+		if len(p) < 2 || (p[0] != '>' && p[0] != '#') {
+			return fmt.Errorf("invalid ACL password rule: must start with '>' or '#'")
+		}
+	}
+	return nil
+}
+
 func (n *ValkeyNode) SetACLUser(ctx context.Context, username string, passwords []string, rules string) (any, error) {
 	if n == nil {
 		return nil, nil
+	}
+	if err := validateACLPasswordRules(passwords); err != nil {
+		return nil, err
 	}
 
 	vkconn, err := n.getValkeyConnect(ctx, n)

@@ -66,6 +66,10 @@ func LoadACLUsers(ctx context.Context, clientset kubernetes.ClientSet, cm *corev
 				// keep the reference, so the entry is written back unchanged; the
 				// pods leave a user with an unusable secret out of the ACL file
 				passwd = &user.Password{SecretName: ref.SecretName}
+			case name == user.DefaultOperatorUserName:
+				if err := user.ValidateOperatorPassword(passwd); err != nil {
+					return nil, err
+				}
 			case name == user.DefaultUserName:
 				if err := user.RequirePassword("default user", passwd); err != nil {
 					return nil, err
