@@ -214,8 +214,10 @@ func (rule *Rule) Encode() string {
 }
 
 // parseDatabases parses the value of a db= rule, a comma separated list of database
-// ids, and returns the ids sorted and without duplicates. It accepts what Valkey
-// accepts: decimal ids from 0 to 2147483647, no empty item.
+// ids, and returns the ids sorted and without duplicates. It accepts plain decimal ids
+// from 0 to 2147483647 and no empty item. Valkey reads an id with strtoll, so it also
+// takes a sign or leading spaces, as in +1 or -0; those are refused here, so that each
+// database has one spelling.
 func parseDatabases(val string) ([]int, error) {
 	if val == "" {
 		return nil, fmt.Errorf("no database id")
