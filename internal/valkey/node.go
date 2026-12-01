@@ -539,6 +539,10 @@ func (n *ValkeyNode) CurrentVersion() version.ValkeyVersion {
 		return ver
 	}
 
+	// info is loaded only once the server container is ready
+	if n.info == nil {
+		return version.ValkeyVersionUnknown
+	}
 	v, _ := version.ParseValkeyVersion(n.info.Version)
 	return v
 }

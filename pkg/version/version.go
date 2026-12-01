@@ -33,6 +33,9 @@ var (
 	MinVectorSetsVersion        = ValkeyVersion("8.0")
 	MinLatencyTrackingVersion   = ValkeyVersion("9.0")
 	MinLazyfreeUserFlushVersion = ValkeyVersion("9.0")
+	// MinACLDatabaseVersion is the first version with the ACL database rules
+	// db=, alldbs and resetdbs
+	MinACLDatabaseVersion = ValkeyVersion("9.1")
 )
 
 type ValkeyVersion string
@@ -40,7 +43,9 @@ type ValkeyVersion string
 const (
 	ValkeyVersionUnknown ValkeyVersion = ""
 
-	DefaultValKeyVersion = ValkeyVersion("8.0")
+	// DefaultValKeyVersion is the version of an image tagged latest: the newest
+	// version the operator supports
+	DefaultValKeyVersion = ValkeyVersion("9.1")
 )
 
 func (v ValkeyVersion) String() string {
@@ -133,6 +138,11 @@ func ParseValkeyVersion(v string) (ValkeyVersion, error) {
 
 // ParseValkeyVersionFromImage
 func ParseValkeyVersionFromImage(u string) (ValkeyVersion, error) {
+	// the digest of an image tells nothing of its version, so only the tag is read:
+	// valkey/valkey:9.1@sha256:... is 9.1, valkey/valkey@sha256:... is unknown
+	if index := strings.Index(u, "@"); index >= 0 {
+		u = u[:index]
+	}
 	if index := strings.LastIndex(u, ":"); index > 0 {
 		version := u[index+1:]
 		if version == "latest" {

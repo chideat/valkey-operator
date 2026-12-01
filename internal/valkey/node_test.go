@@ -20,7 +20,42 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/chideat/valkey-operator/internal/builder"
+	vkcli "github.com/chideat/valkey-operator/pkg/valkey"
+	"github.com/chideat/valkey-operator/pkg/version"
+	corev1 "k8s.io/api/core/v1"
 )
+
+// A node's INFO is loaded only once its container is ready. Until then, a node whose
+// image tag tells no version has an unknown version, not a nil dereference: SafeVersion
+// asks every node, including one that is still starting.
+func TestValkeyNode_CurrentVersion(t *testing.T) {
+	const digest = "valkey/valkey@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	tests := []struct {
+		name  string
+		image string
+		info  *vkcli.NodeInfo
+		want  version.ValkeyVersion
+	}{
+		{name: "from the image tag", image: "valkey/valkey:9.1", want: "9.1"},
+		{name: "from INFO", image: digest, info: &vkcli.NodeInfo{Version: "9.1.4"}, want: "9.1"},
+		{name: "INFO not loaded yet", image: digest, want: version.ValkeyVersionUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n := &ValkeyNode{
+				Pod: corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{
+					{Name: builder.ServerContainerName, Image: tt.image},
+				}}},
+				info: tt.info,
+			}
+			if got := n.CurrentVersion(); got != tt.want {
+				t.Errorf("CurrentVersion() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestValidateACLPasswordRules(t *testing.T) {
 	const hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"

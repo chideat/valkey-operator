@@ -393,6 +393,10 @@ func (n *ValkeySentinelNode) CurrentVersion() version.ValkeyVersion {
 	if ver, _ := version.ParseValkeyVersionFromImage(container.Image); ver != version.ValkeyVersionUnknown {
 		return ver
 	}
+	// info is loaded only once the sentinel container is ready
+	if n.info == nil {
+		return version.ValkeyVersionUnknown
+	}
 	v, _ := version.ParseValkeyVersion(n.info.Version)
 	return v
 }

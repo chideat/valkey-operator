@@ -27,6 +27,7 @@ import (
 	"github.com/chideat/valkey-operator/pkg/kubernetes/clientset/mocks"
 	"github.com/chideat/valkey-operator/pkg/types"
 	tuser "github.com/chideat/valkey-operator/pkg/types/user"
+	"github.com/chideat/valkey-operator/pkg/version"
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/mock"
 	corev1 "k8s.io/api/core/v1"
@@ -212,5 +213,97 @@ func TestUserHandler_Do_systemAccountRejectsHashedSecret(t *testing.T) {
 	}, logr.Discard())
 	if err == nil || !strings.Contains(err.Error(), "can not use password-sha256") {
 		t.Fatalf("Do() error = %v, want password-sha256 rejection", err)
+	}
+}
+
+// fakeVersioned is an instance with a fixed lowest version that counts how often the
+// version is read, since reading it asks every node.
+type fakeVersioned struct {
+	version version.ValkeyVersion
+	reads   int
+}
+
+func (f *fakeVersioned) SafeVersion() version.ValkeyVersion {
+	f.reads++
+	return f.version
+}
+
+// Both the cluster and the failover branch of Do apply what userACLRules returns. It must
+// refuse database rules unless every node runs 9.1 or later, and it must return the
+// normalised text for a failover too, never the spec as written: a token the parser
+// accepts but leaves out, such as alldbs, would otherwise reach a node that refuses it.
+func TestUserACLRules(t *testing.T) {
+	tests := []struct {
+		name      string
+		rules     string
+		arch      core.Arch
+		version   version.ValkeyVersion
+		want      string
+		wantErr   string
+		wantReads int
+	}{
+		{
+			name:  "no database rule: alldbs is left out and the version is not read",
+			rules: "+@all ~* alldbs", arch: core.ValkeyFailover, version: "8.0",
+			want: "+@all ~*", wantReads: 0,
+		},
+		{
+			name:  "replica: alldbs is left out",
+			rules: "+@all ~* alldbs", arch: core.ValkeyReplica, version: "8.0",
+			want: "+@all ~*", wantReads: 0,
+		},
+		{
+			name:  "failover on 9.1: the database list is normalised and not patched for a cluster client",
+			rules: "+get ~app:* db=3,2,3", arch: core.ValkeyFailover, version: "9.1",
+			want: "+get ~app:* db=2,3", wantReads: 1,
+		},
+		{
+			name:  "cluster on 9.1: the cluster client commands are added",
+			rules: "+get ~app:* db=0", arch: core.ValkeyCluster, version: "9.1",
+			want: "+get +cluster|slots +cluster|nodes +cluster|info +cluster|keyslot +cluster|getkeysinslot +cluster|countkeysinslot ~app:* db=0", wantReads: 1,
+		},
+		{
+			name:  "resetdbs on 9.1",
+			rules: "+@all ~* resetdbs", arch: core.ValkeyFailover, version: "9.1",
+			want: "+@all ~* resetdbs", wantReads: 1,
+		},
+		{
+			name:  "failover older than 9.1",
+			rules: "+@all ~* db=2", arch: core.ValkeyFailover, version: "9.0",
+			wantErr: "the instance runs 9.0", wantReads: 1,
+		},
+		{
+			name:  "cluster older than 9.1",
+			rules: "+@all ~* resetdbs", arch: core.ValkeyCluster, version: "8.1",
+			wantErr: "the instance runs 8.1", wantReads: 1,
+		},
+		{
+			name:  "unknown version",
+			rules: "+@all ~* db=2", arch: core.ValkeyFailover, version: version.ValkeyVersionUnknown,
+			wantErr: "the Valkey version is unknown", wantReads: 1,
+		},
+		{
+			name:  "malformed database rule",
+			rules: "+@all ~* db=a", arch: core.ValkeyFailover, version: "9.1",
+			wantErr: "invalid rule db=a", wantReads: 0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inst := &fakeVersioned{version: tt.version}
+			got, err := userACLRules(tt.rules, tt.arch, inst)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("userACLRules() error = %v, want it to contain %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("userACLRules() error = %v", err)
+			} else if got != tt.want {
+				t.Errorf("userACLRules() = %q, want %q", got, tt.want)
+			}
+			if inst.reads != tt.wantReads {
+				t.Errorf("SafeVersion() read %d times, want %d", inst.reads, tt.wantReads)
+			}
+		})
 	}
 }
