@@ -23,6 +23,7 @@ import (
 
 	"github.com/chideat/valkey-operator/pkg/types"
 	"github.com/chideat/valkey-operator/pkg/types/user"
+	"github.com/chideat/valkey-operator/pkg/version"
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/record"
@@ -151,6 +152,27 @@ func (r *UserHandler) upsertUserInACLConfigMap(ctx context.Context, namespace, n
 	})
 }
 
+// userACLRules parses the ACL rules of a User and returns the text the operator applies
+// to the instance's nodes and stores in the ACL configmap: normalised by Encode, plus the
+// commands a cluster client needs on a cluster. Database rules are first checked against
+// the lowest Valkey version of the instance, because a node older than 9.1 refuses them.
+func userACLRules(aclRules string, arch core.Arch, inst interface{ SafeVersion() version.ValkeyVersion }) (string, error) {
+	rule, err := user.NewRule(aclRules)
+	if err != nil {
+		return "", err
+	}
+	// SafeVersion asks every node, so it is read only for a rule that needs a version
+	if rule.HasDatabaseRules() {
+		if err := rule.CheckVersion(inst.SafeVersion()); err != nil {
+			return "", err
+		}
+	}
+	if arch == core.ValkeyCluster {
+		rule = types.PatchClusterClientRequiredRules(rule)
+	}
+	return rule.Encode(), nil
+}
+
 func (r *UserHandler) Do(ctx context.Context, inst v1alpha1.User, logger logr.Logger) error {
 	if inst.Annotations == nil {
 		inst.Annotations = map[string]string{}
@@ -189,16 +211,11 @@ func (r *UserHandler) Do(ctx context.Context, inst v1alpha1.User, logger logr.Lo
 			return fmt.Errorf("instance is not ready")
 		}
 
-		rule, err := user.NewRule(inst.Spec.AclRules)
+		aclRules, err := userACLRules(inst.Spec.AclRules, core.ValkeyCluster, rcm)
 		if err != nil {
-			logger.V(3).Info("rule parse failed", "rule", inst.Spec.AclRules)
+			logger.V(3).Info("rule check failed", "rule", inst.Spec.AclRules)
 			return err
 		}
-		if err := rule.CheckVersion(rcm.SafeVersion()); err != nil {
-			return err
-		}
-		rule = types.PatchClusterClientRequiredRules(rule)
-		aclRules := rule.Encode()
 
 		userObj, err := types.NewUserFromValkeyUser(inst.Spec.Username, aclRules, userPassword)
 		if err != nil {
@@ -241,15 +258,12 @@ func (r *UserHandler) Do(ctx context.Context, inst v1alpha1.User, logger logr.Lo
 			logger.V(3).Info("instance is not ready", "instance", vkName)
 			return fmt.Errorf("instance is not ready")
 		}
-		rule, err := user.NewRule(inst.Spec.AclRules)
+		aclRules, err := userACLRules(inst.Spec.AclRules, inst.Spec.Arch, rfm)
 		if err != nil {
-			logger.V(3).Info("rule parse failed", "rule", inst.Spec.AclRules)
+			logger.V(3).Info("rule check failed", "rule", inst.Spec.AclRules)
 			return err
 		}
-		if err := rule.CheckVersion(rfm.SafeVersion()); err != nil {
-			return err
-		}
-		userObj, err := types.NewUserFromValkeyUser(inst.Spec.Username, inst.Spec.AclRules, userPassword)
+		userObj, err := types.NewUserFromValkeyUser(inst.Spec.Username, aclRules, userPassword)
 		if err != nil {
 			return err
 		}
@@ -260,7 +274,7 @@ func (r *UserHandler) Do(ctx context.Context, inst v1alpha1.User, logger logr.Lo
 		}
 		if inst.Spec.AccountType != v1alpha1.SystemAccount {
 			for _, node := range rfm.Nodes() {
-				_, err := node.SetACLUser(ctx, inst.Spec.Username, passwords, inst.Spec.AclRules)
+				_, err := node.SetACLUser(ctx, inst.Spec.Username, passwords, aclRules)
 				if err != nil {
 					logger.Error(err, "acl set user failed", "node", node.GetName())
 					return err
