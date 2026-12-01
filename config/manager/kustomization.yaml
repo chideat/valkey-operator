@@ -13,4 +13,4 @@ commonAnnotations:
   operatorImageName: chideat/valkey-operator
   operatorVersion: latest
   valkeyImageName: valkey/valkey
-  valkeyVersionMap: '{"9.1":"9.1.4"}'
+  valkeyVersionMap: '{}'

@@ -9,7 +9,7 @@ NAMESPACE ?= chideat
 REDIS_EXPORTER_IMAGE_NAME ?= "oliver006/redis_exporter"
 REDIS_EXPORTER_IMAGE_VERSION ?= "v1.67.0-alpine"
 VALKEY_IMAGE_NAME ?= "valkey/valkey"
-VALKEY_VERSION_MAP ?= {"9.1":"9.1.4"}
+VALKEY_VERSION_MAP ?= {}
 
 # CHANNELS define the bundle channels used in the bundle.
 # Add a new line here if you would like to change its default config. (E.g CHANNELS = "candidate,fast,stable")
@@ -309,7 +309,7 @@ bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metada
 	@cd config/manager && $(KUSTOMIZE) edit add annotation -f defaultExporterImageName:"$(REDIS_EXPORTER_IMAGE_NAME)"
 	@cd config/manager && $(KUSTOMIZE) edit add annotation -f defaultExporterVersion:"$(REDIS_EXPORTER_IMAGE_VERSION)"
 	@cd config/manager && $(KUSTOMIZE) edit add annotation -f valkeyImageName:"$(VALKEY_IMAGE_NAME)"
-	@cd config/manager && $(KUSTOMIZE) edit add annotation -f valkeyVersionMap:'$(VALKEY_VERSION_MAP)'
+	@cd config/manager && $(KUSTOMIZE) edit add annotation -f valkeyVersionMap:"$(VALKEY_VERSION_MAP)"
 	@cd config/manager && $(KUSTOMIZE) edit add annotation -f operatorImageName:"$(IMAGE_TAG_BASE)"
 	@cd config/manager && $(KUSTOMIZE) edit add annotation -f operatorVersion:"v$(VERSION)"
 	$(KUSTOMIZE) build config/manifests | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS)
