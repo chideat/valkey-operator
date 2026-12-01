@@ -141,7 +141,7 @@ operatorConfig:
   ## @param operatorConfig.valkeyImageName Default Valkey image name
   valkeyImageName: "valkey/valkey"
   ## @param operatorConfig.valkeyVersionMap JSON map of supported Valkey versions to image tags
-  valkeyVersionMap: "{}"
+  valkeyVersionMap: '{"9.1":"9.1.4"}'
   ## @param operatorConfig.defaultExporterImageName Default exporter image name
   defaultExporterImageName: "oliver006/redis_exporter"
   ## @param operatorConfig.defaultExporterVersion Default exporter image version
