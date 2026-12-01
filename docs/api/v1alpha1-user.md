@@ -78,6 +78,8 @@ Database rules (`db=` and `resetdbs`) need Valkey 9.1 or later, which the operat
 
 A malformed rule, such as `db=`, `db=a`, `db=1,,2` or `db=-1`, is rejected.
 
+The system account (`operator`) cannot have database rules, because the operator works on keys in every database. Like any user without a database rule, it has `alldbs`.
+
 Valkey checks a command that names a database, such as `SELECT`, `SWAPDB` or `MOVE`, against these rules, and a command on keys against the current database. `FLUSHDB` empties only the selected database, so `+flushdb` with `db=` lets a user empty only its own databases, while `FLUSHALL`, which empties every database, needs access to all of them. See the [Valkey ACL documentation](https://valkey.io/topics/acl/) for the details.
 
 ## Example

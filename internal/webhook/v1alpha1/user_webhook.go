@@ -192,6 +192,11 @@ func (v *UserCustomValidator) validate(ctx context.Context, oldInst, inst *valke
 		if rule.IsACLCommandsDisabled() {
 			return nil, fmt.Errorf("system account must enable acl command")
 		}
+		// The operator works on keys in every database, so its account keeps alldbs, which
+		// a Valkey user has whenever it has no database rule.
+		if rule.HasDatabaseRules() {
+			return nil, fmt.Errorf("system account must access every database, remove db= and resetdbs")
+		}
 		if len(inst.Spec.PasswordSecrets) == 0 {
 			return nil, fmt.Errorf("password secret can not be empty")
 		}

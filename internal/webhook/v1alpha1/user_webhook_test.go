@@ -764,6 +764,26 @@ var _ = Describe("User Webhook", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warns).To(BeEmpty())
 		})
+
+		It("Should reject database rules for the system account", func() {
+			failover := createFailover("test-failover-91-system", true)
+			failover.Spec.Image = "valkey/valkey:9.1"
+			createInstanceWithImage(failover)
+
+			obj.Spec.AccountType = v1alpha1.SystemAccount
+			obj.Spec.Username = user.DefaultOperatorUserName
+			obj.Spec.InstanceName = "test-failover-91-system"
+			for _, rules := range []string{"+@all ~* &* db=0", "+@all ~* &* resetdbs"} {
+				obj.Spec.AclRules = rules
+				_, err := validator.ValidateCreate(ctx, obj)
+				Expect(err).To(HaveOccurred(), rules)
+				Expect(err.Error()).To(ContainSubstring("system account must access every database"), rules)
+			}
+
+			obj.Spec.AclRules = "+@all ~* &* alldbs"
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+		})
 	})
 
 	Context("When validating User updates", func() {
