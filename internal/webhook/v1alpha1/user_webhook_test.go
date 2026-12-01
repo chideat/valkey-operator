@@ -743,6 +743,19 @@ var _ = Describe("User Webhook", func() {
 			Expect(warns).To(BeEmpty())
 		})
 
+		It("Should accept database rules for a Failover tagged latest", func() {
+			failover := createFailover("test-failover-latest", true)
+			failover.Spec.Image = "valkey/valkey:latest"
+			createInstanceWithImage(failover)
+
+			obj.Spec.InstanceName = "test-failover-latest"
+			obj.Spec.AclRules = dbRules
+
+			warns, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warns).To(BeEmpty())
+		})
+
 		It("Should warn when the version cannot be told from the image", func() {
 			failover := createFailover("test-failover-digest", true)
 			failover.Spec.Image = "valkey/valkey@sha256:0000000000000000000000000000000000000000000000000000000000000000"

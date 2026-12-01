@@ -107,7 +107,7 @@ func TestParseValkeyVersionFromImage(t *testing.T) {
 		{
 			name:    "latest",
 			args:    args{u: "valkey:latest"},
-			want:    ValkeyVersion("8.0"),
+			want:    ValkeyVersion("9.1"),
 			wantErr: false,
 		},
 	}
@@ -144,7 +144,7 @@ func TestValkeyVersion_String(t *testing.T) {
 		{
 			name: "default",
 			v:    DefaultValKeyVersion,
-			want: "8.0",
+			want: "9.1",
 		},
 	}
 	for _, tt := range tests {
