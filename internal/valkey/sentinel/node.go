@@ -263,6 +263,7 @@ func (n *ValkeySentinelNode) getConnect(ctx context.Context, node *ValkeySentine
 			if strings.Contains(err.Error(), "NOAUTH Authentication required") ||
 				strings.Contains(err.Error(), "invalid password") ||
 				strings.Contains(err.Error(), "Client sent AUTH, but no password is set") ||
+				strings.Contains(err.Error(), "called without any password configured") ||
 				strings.Contains(err.Error(), "invalid username-password pair") {
 				continue
 			}
