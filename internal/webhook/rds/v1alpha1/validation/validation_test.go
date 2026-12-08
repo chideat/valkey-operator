@@ -630,3 +630,63 @@ func TestValidateOverwrites(t *testing.T) {
 		})
 	}
 }
+
+// A custom config the server does not know, or a user or role line next to the ACL file the
+// nodes load, stopped every node at startup and crash-looped the instance.
+func TestValidateCustomConfigs(t *testing.T) {
+	const typo = `spec.customConfigs[maxmemroy-policy]: Invalid value: "maxmemroy-policy": Valkey 9.1 has no config of this name`
+	tests := []struct {
+		name       string
+		ver        string
+		configs    map[string]string
+		oldVer     string
+		oldConfigs map[string]string
+		wantErr    []string
+	}{
+		{name: "known configs", ver: "9.1", configs: map[string]string{"maxmemory-policy": "noeviction", "MaxMemory-Samples": "5", "slave-read-only": "yes"}},
+		{name: "a misspelt config", ver: "9.1", configs: map[string]string{"maxmemroy-policy": "noeviction"}, wantErr: []string{typo}},
+		{name: "a user", ver: "9.1", configs: map[string]string{"user": "bob on nopass ~* +@all"},
+			wantErr: []string{"spec.customConfigs[user]: Forbidden: define users and roles with User resources"}},
+		{name: "a role, in any case", ver: "9.2", configs: map[string]string{"Role": "readers +get ~*"},
+			wantErr: []string{"spec.customConfigs[Role]: Forbidden: define users and roles with User resources"}},
+		{name: "every bad key is named", ver: "9.1", configs: map[string]string{"maxmemroy-policy": "noeviction", "user": "bob"},
+			wantErr: []string{typo, "spec.customConfigs[user]: Forbidden"}},
+		{name: "a config of a later version", ver: "9.1", configs: map[string]string{"forkless-policy": "x"},
+			wantErr: []string{`spec.customConfigs[forkless-policy]: Invalid value: "forkless-policy": Valkey 9.1 has no config of this name`}},
+		{name: "the same config on its version", ver: "9.2", configs: map[string]string{"forkless-policy": "x"}},
+		{name: "forbidden configs are dropped, not refused", ver: "9.1", configs: map[string]string{"requirepass": "x", "gopher-enabled": "no"}},
+		{name: "module configs are not checked", ver: "9.1", configs: map[string]string{"search.workers": "4"}},
+		{name: "a version without a name table", ver: "10.0", configs: map[string]string{"maxmemroy-policy": "noeviction"}},
+		{name: "a user on a version without a name table", ver: "10.0", configs: map[string]string{"user": "bob"},
+			wantErr: []string{"spec.customConfigs[user]: Forbidden"}},
+
+		{name: "an update keeps a key accepted before", ver: "9.1", configs: map[string]string{"maxmemroy-policy": "noeviction", "maxmemory-policy": "allkeys-lru"},
+			oldVer: "9.1", oldConfigs: map[string]string{"maxmemroy-policy": "noeviction"}},
+		{name: "an update that changes a bad key", ver: "9.1", configs: map[string]string{"maxmemroy-policy": "allkeys-lru"},
+			oldVer: "9.1", oldConfigs: map[string]string{"maxmemroy-policy": "noeviction"}, wantErr: []string{typo}},
+		{name: "an update that changes the version checks every key", ver: "9.2", configs: map[string]string{"maxmemroy-policy": "noeviction"},
+			oldVer: "9.1", oldConfigs: map[string]string{"maxmemroy-policy": "noeviction"},
+			wantErr: []string{`spec.customConfigs[maxmemroy-policy]: Invalid value: "maxmemroy-policy": Valkey 9.2 has no config of this name`}},
+		{name: "an update that removes a bad key", ver: "9.1", configs: map[string]string{},
+			oldVer: "9.1", oldConfigs: map[string]string{"maxmemroy-policy": "noeviction", "user": "bob"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateCustomConfigs(tt.ver, tt.configs, tt.oldVer, tt.oldConfigs)
+			if len(tt.wantErr) == 0 {
+				if err != nil {
+					t.Errorf("error = %v, want none", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("error = nil, want one containing %q", tt.wantErr)
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want it to contain %q", err, want)
+				}
+			}
+		})
+	}
+}

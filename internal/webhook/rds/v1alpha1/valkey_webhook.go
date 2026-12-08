@@ -234,6 +234,13 @@ func (v *ValkeyCustomValidator) ValidateCreate(ctx context.Context, inst *rdsv1a
 		return warns, err
 	}
 
+	// ValidateUpdate checks the custom configs against the old ones before it calls this
+	if ctx.Value(actionKey) == nil {
+		if err := validation.ValidateCustomConfigs(inst.Spec.Version, inst.Spec.CustomConfigs, "", nil); err != nil {
+			return warns, err
+		}
+	}
+
 	switch inst.Spec.Arch {
 	case core.ValkeyCluster:
 		if inst.Spec.Replicas.Shards < 3 {
@@ -403,6 +410,14 @@ func (v *ValkeyCustomValidator) ValidateUpdate(ctx context.Context, oldInst, new
 			"version downgrade from %s to %s is not allowed; "+
 				"delete and recreate the instance to downgrade",
 			oldVersion, newInst.Spec.Version)
+	}
+
+	var oldConfigs map[string]string
+	if oldInst != nil {
+		oldConfigs = oldInst.Spec.CustomConfigs
+	}
+	if err := validation.ValidateCustomConfigs(newInst.Spec.Version, newInst.Spec.CustomConfigs, oldVersion, oldConfigs); err != nil {
+		return warns, err
 	}
 
 	ctx = context.WithValue(ctx, actionKey, "update")
