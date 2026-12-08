@@ -21,7 +21,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/chideat/valkey-operator/internal/builder/configtable"
 	"github.com/chideat/valkey-operator/internal/util"
+	"github.com/chideat/valkey-operator/pkg/version"
 )
 
 var MustQuoteValkeyConfig = map[string]struct{}{
@@ -167,6 +169,56 @@ func IsACLConfig(key string) bool {
 		return true
 	}
 	return false
+}
+
+// startupValkeyConfigs are the configs the start scripts of the cluster and failover nodes
+// (cmd/run_cluster.sh, cmd/run_failover.sh) set themselves: tls-cluster and tls-replication
+// on the command line of a TLS instance, the cluster-announce ones from announce.conf, and
+// replica-priority per pod of a failover instance, whose custom value the script drops.
+// After a restart such a config has the script's value, not its default.
+var startupValkeyConfigs = map[string]struct{}{
+	"tls-cluster":               {},
+	"tls-replication":           {},
+	"cluster-announce-ip":       {},
+	"cluster-announce-port":     {},
+	"cluster-announce-bus-port": {},
+	"cluster-announce-tls-port": {},
+	"replica-priority":          {},
+	"slave-priority":            {},
+}
+
+// ResetRemovedValkeyConfigs works out how the running nodes of Valkey ver get back, for each
+// config removed from their config file, the value a restart would give them. It returns the
+// value to CONFIG SET for each removed config that has a default, and restart when some
+// removed config can only be reset by a restart: Valkey reads it only at startup, a start
+// script sets it, or its default for ver is not known.
+//
+// Two kinds of removed config need neither: a name ver accepts only as deprecated, which
+// never had an effect, and a config whose name, or an alias of it, is still set in kept, the
+// new config, because the kept value applies.
+func ResetRemovedValkeyConfigs(ver version.ValkeyVersion, removed, kept ValkeyConfig) (resets map[string]string, restart bool) {
+	keptNames := make(map[string]struct{}, len(kept))
+	for key := range kept {
+		keptNames[configtable.Canonical(ver, key)] = struct{}{}
+	}
+	for key := range removed {
+		key = strings.ToLower(strings.TrimSpace(key))
+		canonical := configtable.Canonical(ver, key)
+		if _, ok := keptNames[canonical]; ok || configtable.IsDeprecated(ver, key) {
+			continue
+		}
+		_, startup := startupValkeyConfigs[canonical]
+		value, ok := configtable.Default(ver, key)
+		if startup || !ok || ValkeyConfigRestartPolicy[key] == RequireRestart {
+			restart = true
+			continue
+		}
+		if resets == nil {
+			resets = map[string]string{}
+		}
+		resets[key] = value
+	}
+	return resets, restart
 }
 
 type ValkeyConfigValues []string

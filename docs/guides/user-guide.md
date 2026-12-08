@@ -242,6 +242,8 @@ spec:
 
 `customConfigs` takes directives of the Valkey config file. The webhook refuses a name that the instance's Valkey version does not know, because the nodes would refuse to start with it, and it refuses `user` and `role`: accounts are `User` resources (see [Passwords](#passwords)). It checks the names in `sentinel.customConfigs` the same way, but allows `user` and `role` there, because the sentinel nodes load no ACL file. Names with a dot belong to modules and are not checked. On an update, only the keys that are added or changed are checked, unless `version` changes too.
 
+The operator applies a key that is added or changed to the running nodes with `CONFIG SET`, and restarts the pods instead when Valkey reads the config only at startup. A removed key gets its default value on the running nodes. The pods restart instead when Valkey reads the config only at startup, when the operator's start scripts set it (`tls-cluster`, `tls-replication`, `cluster-announce-*`, `replica-priority`), when its default depends on the host (`maxclients`), or when a node refuses the default. Removing a name the version accepts only as deprecated, such as `dynamic-hz` on 9.2, changes nothing.
+
 ### Secure Valkey Cluster with TLS and ACL
 
 ```yaml

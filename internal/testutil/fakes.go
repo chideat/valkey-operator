@@ -53,6 +53,9 @@ type FakeValkeyNode struct {
 	port         int
 	role         core.NodeRole
 	replicaOfErr error
+	ready        bool
+	setupErr     error
+	setups       [][]any
 }
 
 var _ types.ValkeyNode = (*FakeValkeyNode)(nil)
@@ -67,31 +70,50 @@ func NewFakeValkeyNode(name, ip string, port int, role core.NodeRole) *FakeValke
 	}
 }
 
+// WithReady gives the node a ready server container, which the update-config actors
+// require before they configure a node.
+func (m *FakeValkeyNode) WithReady() *FakeValkeyNode {
+	m.ready = true
+	return m
+}
+
+// WithSetupErr makes Setup return the given error.
+func (m *FakeValkeyNode) WithSetupErr(err error) *FakeValkeyNode {
+	m.setupErr = err
+	return m
+}
+
+// Setups returns the commands each Setup call received, in order.
+func (m *FakeValkeyNode) Setups() [][]any { return m.setups }
+
 // WithReplicaOfErr makes ReplicaOf return the given error.
 func (m *FakeValkeyNode) WithReplicaOfErr(err error) *FakeValkeyNode {
 	m.replicaOfErr = err
 	return m
 }
 
-func (m *FakeValkeyNode) GetObjectKind() schema.ObjectKind                { return nil }
-func (m *FakeValkeyNode) Definition() *corev1.Pod                         { return nil }
-func (m *FakeValkeyNode) ID() string                                      { return m.GetName() }
-func (m *FakeValkeyNode) Index() int                                      { return 0 }
-func (m *FakeValkeyNode) IsConnected() bool                               { return true }
-func (m *FakeValkeyNode) IsTerminating() bool                             { return false }
-func (m *FakeValkeyNode) IsMasterLinkUp() bool                            { return true }
-func (m *FakeValkeyNode) IsReady() bool                                   { return true }
-func (m *FakeValkeyNode) IsJoined() bool                                  { return true }
-func (m *FakeValkeyNode) MasterID() string                                { return "" }
-func (m *FakeValkeyNode) IsMasterFailed() bool                            { return false }
-func (m *FakeValkeyNode) CurrentVersion() version.ValkeyVersion           { return version.ValkeyVersion("8.0") }
-func (m *FakeValkeyNode) IsACLApplied() bool                              { return true }
-func (m *FakeValkeyNode) Role() core.NodeRole                             { return m.role }
-func (m *FakeValkeyNode) Slots() *slot.Slots                              { return nil }
-func (m *FakeValkeyNode) Config() map[string]string                       { return nil }
-func (m *FakeValkeyNode) ConfigedMasterIP() string                        { return "" }
-func (m *FakeValkeyNode) ConfigedMasterPort() string                      { return "" }
-func (m *FakeValkeyNode) Setup(ctx context.Context, margs ...[]any) error { return nil }
+func (m *FakeValkeyNode) GetObjectKind() schema.ObjectKind      { return nil }
+func (m *FakeValkeyNode) Definition() *corev1.Pod               { return nil }
+func (m *FakeValkeyNode) ID() string                            { return m.GetName() }
+func (m *FakeValkeyNode) Index() int                            { return 0 }
+func (m *FakeValkeyNode) IsConnected() bool                     { return true }
+func (m *FakeValkeyNode) IsTerminating() bool                   { return false }
+func (m *FakeValkeyNode) IsMasterLinkUp() bool                  { return true }
+func (m *FakeValkeyNode) IsReady() bool                         { return true }
+func (m *FakeValkeyNode) IsJoined() bool                        { return true }
+func (m *FakeValkeyNode) MasterID() string                      { return "" }
+func (m *FakeValkeyNode) IsMasterFailed() bool                  { return false }
+func (m *FakeValkeyNode) CurrentVersion() version.ValkeyVersion { return version.ValkeyVersion("8.0") }
+func (m *FakeValkeyNode) IsACLApplied() bool                    { return true }
+func (m *FakeValkeyNode) Role() core.NodeRole                   { return m.role }
+func (m *FakeValkeyNode) Slots() *slot.Slots                    { return nil }
+func (m *FakeValkeyNode) Config() map[string]string             { return nil }
+func (m *FakeValkeyNode) ConfigedMasterIP() string              { return "" }
+func (m *FakeValkeyNode) ConfigedMasterPort() string            { return "" }
+func (m *FakeValkeyNode) Setup(ctx context.Context, margs ...[]any) error {
+	m.setups = append(m.setups, margs...)
+	return m.setupErr
+}
 func (m *FakeValkeyNode) ReplicaOf(ctx context.Context, ip, port string) error {
 	return m.replicaOfErr
 }
@@ -101,19 +123,24 @@ func (m *FakeValkeyNode) SetACLUser(ctx context.Context, username string, passwo
 func (m *FakeValkeyNode) Query(ctx context.Context, cmd string, args ...any) (any, error) {
 	return nil, nil
 }
-func (m *FakeValkeyNode) Info() vkcli.NodeInfo                     { return vkcli.NodeInfo{} }
-func (m *FakeValkeyNode) ClusterInfo() vkcli.ClusterNodeInfo       { return vkcli.ClusterNodeInfo{} }
-func (m *FakeValkeyNode) IPort() int                               { return m.port }
-func (m *FakeValkeyNode) InternalIPort() int                       { return m.port }
-func (m *FakeValkeyNode) Port() int                                { return m.port }
-func (m *FakeValkeyNode) InternalPort() int                        { return m.port }
-func (m *FakeValkeyNode) DefaultIP() net.IP                        { return net.ParseIP(m.ip) }
-func (m *FakeValkeyNode) DefaultInternalIP() net.IP                { return net.ParseIP(m.ip) }
-func (m *FakeValkeyNode) IPs() []net.IP                            { return []net.IP{net.ParseIP(m.ip)} }
-func (m *FakeValkeyNode) NodeIP() net.IP                           { return net.ParseIP(m.ip) }
-func (m *FakeValkeyNode) Status() corev1.PodPhase                  { return corev1.PodRunning }
-func (m *FakeValkeyNode) ContainerStatus() *corev1.ContainerStatus { return nil }
-func (m *FakeValkeyNode) Refresh(ctx context.Context) error        { return nil }
+func (m *FakeValkeyNode) Info() vkcli.NodeInfo               { return vkcli.NodeInfo{} }
+func (m *FakeValkeyNode) ClusterInfo() vkcli.ClusterNodeInfo { return vkcli.ClusterNodeInfo{} }
+func (m *FakeValkeyNode) IPort() int                         { return m.port }
+func (m *FakeValkeyNode) InternalIPort() int                 { return m.port }
+func (m *FakeValkeyNode) Port() int                          { return m.port }
+func (m *FakeValkeyNode) InternalPort() int                  { return m.port }
+func (m *FakeValkeyNode) DefaultIP() net.IP                  { return net.ParseIP(m.ip) }
+func (m *FakeValkeyNode) DefaultInternalIP() net.IP          { return net.ParseIP(m.ip) }
+func (m *FakeValkeyNode) IPs() []net.IP                      { return []net.IP{net.ParseIP(m.ip)} }
+func (m *FakeValkeyNode) NodeIP() net.IP                     { return net.ParseIP(m.ip) }
+func (m *FakeValkeyNode) Status() corev1.PodPhase            { return corev1.PodRunning }
+func (m *FakeValkeyNode) ContainerStatus() *corev1.ContainerStatus {
+	if !m.ready {
+		return nil
+	}
+	return &corev1.ContainerStatus{Ready: true}
+}
+func (m *FakeValkeyNode) Refresh(ctx context.Context) error { return nil }
 
 // ---------------------------------------------------------------------------
 // FakeFailoverInstance
@@ -130,6 +157,7 @@ type FakeFailoverInstance struct {
 	masters    []types.ValkeyNode
 	monitor    types.FailoverMonitor
 	restartErr error
+	restarts   int
 	selector   map[string]string
 	users      types.Users
 	events     []string
@@ -185,8 +213,12 @@ func (m *FakeFailoverInstance) Version() version.ValkeyVersion     { return m.ve
 func (m *FakeFailoverInstance) SafeVersion() version.ValkeyVersion { return m.version }
 func (m *FakeFailoverInstance) IsReady() bool                      { return true }
 func (m *FakeFailoverInstance) Restart(ctx context.Context, annotationKeyVal ...string) error {
+	m.restarts++
 	return m.restartErr
 }
+
+// Restarts returns how many times Restart was called.
+func (m *FakeFailoverInstance) Restarts() int                       { return m.restarts }
 func (m *FakeFailoverInstance) Refresh(ctx context.Context) error   { return nil }
 func (m *FakeFailoverInstance) Arch() core.Arch                     { return core.ValkeyFailover }
 func (m *FakeFailoverInstance) Issuer() *certmetav1.IssuerReference { return nil }
@@ -227,9 +259,11 @@ func (m *FakeFailoverInstance) Selector() map[string]string    { return m.select
 type FakeClusterInstance struct {
 	*v1alpha1.Cluster
 
-	version version.ValkeyVersion
-	users   types.Users
-	events  []string
+	version  version.ValkeyVersion
+	users    types.Users
+	events   []string
+	nodes    []types.ValkeyNode
+	restarts int
 }
 
 var _ types.ClusterInstance = (*FakeClusterInstance)(nil)
@@ -248,6 +282,19 @@ func (m *FakeClusterInstance) WithUsers(users ...*user.User) *FakeClusterInstanc
 	return m
 }
 
+func (m *FakeClusterInstance) WithVersion(v version.ValkeyVersion) *FakeClusterInstance {
+	m.version = v
+	return m
+}
+
+func (m *FakeClusterInstance) WithNodes(nodes ...types.ValkeyNode) *FakeClusterInstance {
+	m.nodes = nodes
+	return m
+}
+
+// Restarts returns how many times Restart was called.
+func (m *FakeClusterInstance) Restarts() int { return m.restarts }
+
 // Events returns what SendEventf received, as "type reason message".
 func (m *FakeClusterInstance) Events() []string { return m.events }
 
@@ -258,6 +305,7 @@ func (m *FakeClusterInstance) Version() version.ValkeyVersion     { return m.ver
 func (m *FakeClusterInstance) SafeVersion() version.ValkeyVersion { return m.version }
 func (m *FakeClusterInstance) IsReady() bool                      { return true }
 func (m *FakeClusterInstance) Restart(ctx context.Context, annotationKeyVal ...string) error {
+	m.restarts++
 	return nil
 }
 func (m *FakeClusterInstance) Refresh(ctx context.Context) error   { return nil }
@@ -281,7 +329,7 @@ func (m *FakeClusterInstance) Logger() logr.Logger             { return logr.Dis
 func (m *FakeClusterInstance) Definition() *v1alpha1.Cluster   { return m.Cluster }
 func (m *FakeClusterInstance) Status() *v1alpha1.ClusterStatus { return &m.Cluster.Status }
 func (m *FakeClusterInstance) Masters() []types.ValkeyNode     { return nil }
-func (m *FakeClusterInstance) Nodes() []types.ValkeyNode       { return nil }
+func (m *FakeClusterInstance) Nodes() []types.ValkeyNode       { return m.nodes }
 func (m *FakeClusterInstance) RawNodes(ctx context.Context) ([]corev1.Pod, error) {
 	return nil, nil
 }

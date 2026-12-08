@@ -14,11 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package configtable knows which directives the config file of each supported Valkey
-// version accepts. A directive the server does not know stops it at startup ("Bad
-// directive or wrong number of arguments"), so a custom config can be checked against it
-// before it reaches a ConfigMap. names_generated.go is written by
-// hack/valkey-config-table.py from src/config.c of each version.
+// Package configtable knows, for each supported Valkey version, which directives its config
+// file accepts and the default value of each config. A directive the server does not know
+// stops it at startup ("Bad directive or wrong number of arguments"), so a custom config can
+// be checked against it before it reaches a ConfigMap; and a config removed from the file
+// can be given its default on a running server. hack/valkey-config-table.py writes
+// names_generated.go from src/config.c of each version and defaults_generated.go from a
+// fresh server of each version.
 package configtable
 
 import (
@@ -27,9 +29,14 @@ import (
 	"github.com/chideat/valkey-operator/pkg/version"
 )
 
-var nameSets = func() map[version.ValkeyVersion]map[string]struct{} {
-	sets := make(map[version.ValkeyVersion]map[string]struct{}, len(names))
-	for v, list := range names {
+var (
+	nameSets       = toSets(names)
+	deprecatedSets = toSets(deprecated)
+)
+
+func toSets(lists map[string][]string) map[version.ValkeyVersion]map[string]struct{} {
+	sets := make(map[version.ValkeyVersion]map[string]struct{}, len(lists))
+	for v, list := range lists {
 		set := make(map[string]struct{}, len(list))
 		for _, name := range list {
 			set[name] = struct{}{}
@@ -37,7 +44,11 @@ var nameSets = func() map[version.ValkeyVersion]map[string]struct{} {
 		sets[version.ValkeyVersion(v)] = set
 	}
 	return sets
-}()
+}
+
+func normalize(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
 
 // Accepts reports whether the config file of Valkey ver accepts the directive name; Valkey
 // matches names case-insensitively. known is false when the table has no list for ver, an
@@ -47,6 +58,31 @@ func Accepts(ver version.ValkeyVersion, name string) (accepted, known bool) {
 	if !known {
 		return false, false
 	}
-	_, accepted = set[strings.ToLower(strings.TrimSpace(name))]
+	_, accepted = set[normalize(name)]
 	return accepted, true
+}
+
+// IsDeprecated reports whether the config file of Valkey ver accepts name only to ignore it.
+func IsDeprecated(ver version.ValkeyVersion, name string) bool {
+	_, ok := deprecatedSets[ver][normalize(name)]
+	return ok
+}
+
+// Canonical returns the name that name stands for in Valkey ver when it is an alias, such as
+// replica-read-only for slave-read-only, and name itself otherwise, lowercased.
+func Canonical(ver version.ValkeyVersion, name string) string {
+	name = normalize(name)
+	if canonical, ok := aliases[string(ver)][name]; ok {
+		return canonical
+	}
+	return name
+}
+
+// Default returns the value of a config on a fresh server of Valkey ver, in the form CONFIG
+// SET accepts. ok is false when the table has no defaults for ver, or none for name: the
+// config is immutable or protected, its value depends on the host (maxclients), or it is
+// no config at all.
+func Default(ver version.ValkeyVersion, name string) (value string, ok bool) {
+	value, ok = defaults[string(ver)][normalize(name)]
+	return value, ok
 }
