@@ -104,3 +104,18 @@ func TestGenerateConfigMapMemorySizing(t *testing.T) {
 		})
 	}
 }
+
+// The failover nodes start with --aclfile, and Valkey refuses to start when the config file
+// defines users or roles as well, so a "user" or "role" custom config crash-looped every pod.
+func TestGenerateConfigMapDropsACLCustomConfigs(t *testing.T) {
+	rf := newFailoverWithResources(corev1.ResourceRequirements{})
+	rf.Spec.CustomConfigs = map[string]string{"user": "bob on nopass ~* +@all", "Role": "readers +get ~*", "maxmemory-policy": "noeviction"}
+	cm, err := GenerateConfigMap(testutil.NewFakeFailoverInstance(rf))
+	require.NoError(t, err)
+	data := cm.Data[builder.ValkeyConfigKey]
+	for _, line := range strings.Split(data, "\n") {
+		name, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		assert.NotContains(t, []string{"user", "role"}, name, "rendered %q into the failover ConfigMap", line)
+	}
+	assert.Contains(t, data, "maxmemory-policy noeviction")
+}

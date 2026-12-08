@@ -19,12 +19,17 @@ package validation
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/chideat/valkey-operator/api/core"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
+	"github.com/chideat/valkey-operator/internal/builder"
+	"github.com/chideat/valkey-operator/internal/builder/configtable"
 	"github.com/chideat/valkey-operator/internal/builder/overwrite"
 	security "github.com/chideat/valkey-operator/pkg/security/password"
 	"github.com/chideat/valkey-operator/pkg/types/user"
+	"github.com/chideat/valkey-operator/pkg/version"
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
@@ -165,6 +170,48 @@ func ValidateOverwrites(arch core.Arch, overwrites []core.Overwrite, sentinel *v
 			errs = append(errs, field.Forbidden(fldPath, "spec.sentinel.sentinelReference points to sentinel nodes the operator does not run"))
 		default:
 			errs = append(errs, overwrite.Validate(sentinel.Overwrites, overwrite.SentinelNodes, fldPath)...)
+		}
+	}
+	return errs.ToAggregate()
+}
+
+// ValidateCustomConfigs checks the names in spec.customConfigs, which the cluster and
+// failover nodes read from their config file at startup. A name the server does not know
+// stops it there ("Bad directive or wrong number of arguments"), and so do user and role:
+// the nodes load accounts from an ACL file, and Valkey refuses a config file that defines
+// them too; accounts come from User resources.
+//
+// A key is checked when it is new or its value changed, and every key is checked when the
+// version changes, so a key that was accepted before never blocks an unrelated update and
+// removing one is always allowed. Pass no old configs and no old version on create.
+//
+// Forbidden keys are skipped because the renderers drop them, and names with a dot because
+// they belong to modules, which are loaded at startup and define their own. A version the
+// name table does not cover is not checked for names.
+func ValidateCustomConfigs(ver string, configs map[string]string, oldVer string, oldConfigs map[string]string) error {
+	keys := make([]string, 0, len(configs))
+	for key, val := range configs {
+		if old, ok := oldConfigs[key]; ok && old == val && ver == oldVer {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	var errs field.ErrorList
+	fldPath := field.NewPath("spec", "customConfigs")
+	for _, key := range keys {
+		switch {
+		case builder.IsForbiddenValkeyConfig(key):
+		case builder.IsACLConfig(key):
+			errs = append(errs, field.Forbidden(fldPath.Key(key),
+				"define users and roles with User resources: the nodes load accounts from an ACL file and refuse to start when the config file defines them too"))
+		case strings.Contains(key, "."):
+		default:
+			if accepted, known := configtable.Accepts(version.ValkeyVersion(ver), key); known && !accepted {
+				errs = append(errs, field.Invalid(fldPath.Key(key), key,
+					fmt.Sprintf("Valkey %s has no config of this name, and its nodes would refuse to start with it", ver)))
+			}
 		}
 	}
 	return errs.ToAggregate()

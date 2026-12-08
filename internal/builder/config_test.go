@@ -71,6 +71,29 @@ func TestIsForbiddenValkeyConfig(t *testing.T) {
 	}
 }
 
+func TestIsACLConfig(t *testing.T) {
+	tests := []struct {
+		key  string
+		want bool
+	}{
+		{"user", true},
+		{"role", true},
+		{" User ", true},
+		{"ROLE", true},
+		{"aclfile", false},
+		{"acllog-max-len", false},
+		{"maxmemory", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			if got := IsACLConfig(tt.key); got != tt.want {
+				t.Errorf("IsACLConfig(%q) = %v, want %v", tt.key, got, tt.want)
+			}
+		})
+	}
+}
+
 // immutableValkeyConfigs are the configs, aliases included, that Valkey 7.2, 8.0, 8.1,
 // 9.0, 9.1 and 9.2 flag IMMUTABLE_CONFIG in src/config.c: CONFIG SET refuses them.
 // client-default-resp and req-res-logfile are left out, as release builds do not have them
