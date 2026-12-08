@@ -114,7 +114,7 @@ func commonAdditionalSpecs(archLabel string) []Spec {
 			// Valkey reads set-proc-title only at startup and refuses CONFIG SET for it, so the
 			// operator has to roll the pods, every shard's, for the value to reach the nodes.
 			Name:    "restart-only config change rolls every pod",
-			Labels:  []string{archLabel, "config", "restart"},
+			Labels:  []string{archLabel, "config", "restart-config"},
 			Timeout: 30 * time.Minute,
 			Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
