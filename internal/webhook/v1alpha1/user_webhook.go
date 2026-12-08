@@ -170,8 +170,8 @@ func (v *UserCustomValidator) validate(ctx context.Context, oldInst, inst *valke
 	if err != nil {
 		return nil, err
 	}
-	if rule.HasDatabaseRules() {
-		if warn, err := v.checkDatabaseRulesVersion(ctx, inst, rule); err != nil {
+	if rule.MinVersion() != version.ValkeyVersionUnknown {
+		if warn, err := v.checkRuleVersion(ctx, inst, rule); err != nil {
 			return nil, err
 		} else if warn != "" {
 			warns = append(warns, warn)
@@ -276,11 +276,12 @@ func (v *UserCustomValidator) validate(ctx context.Context, oldInst, inst *valke
 	return
 }
 
-// checkDatabaseRulesVersion rejects database rules (db=, resetdbs) for an instance whose
-// image is a Valkey older than 9.1, which would refuse them. When the version cannot be
-// told from the image (a digest, a custom tag), the user is admitted with a warning and
-// the User controller checks the version of the running nodes before it applies the rule.
-func (v *UserCustomValidator) checkDatabaseRulesVersion(ctx context.Context, inst *valkeybufredv1alpha1.User, rule *user.Rule) (string, error) {
+// checkRuleVersion rejects a rule an older Valkey refuses, database rules (db=, resetdbs)
+// before 9.1 and the pathhash category before 9.2, for an instance whose image is such a
+// Valkey. When the version cannot be told from the image (a digest, a custom tag), the
+// user is admitted with a warning and the User controller checks the version of the
+// running nodes before it applies the rule.
+func (v *UserCustomValidator) checkRuleVersion(ctx context.Context, inst *valkeybufredv1alpha1.User, rule *user.Rule) (string, error) {
 	key := types.NamespacedName{Namespace: inst.Namespace, Name: inst.Spec.InstanceName}
 	var image string
 	switch inst.Spec.Arch {
@@ -302,8 +303,8 @@ func (v *UserCustomValidator) checkDatabaseRulesVersion(ctx context.Context, ins
 
 	ver, err := version.ParseValkeyVersionFromImage(image)
 	if err != nil || ver == version.ValkeyVersionUnknown {
-		return fmt.Sprintf("the Valkey version of image %q is unknown; database rules need Valkey %s or later and are checked against the running nodes before they are applied",
-			image, version.MinACLDatabaseVersion), nil
+		return fmt.Sprintf("the Valkey version of image %q is unknown; these ACL rules need Valkey %s or later and are checked against the running nodes before they are applied",
+			image, rule.MinVersion()), nil
 	}
 	if err := rule.CheckVersion(ver); err != nil {
 		return "", fmt.Errorf("instance %s: %w", inst.Spec.InstanceName, err)

@@ -154,15 +154,16 @@ func (r *UserHandler) upsertUserInACLConfigMap(ctx context.Context, namespace, n
 
 // userACLRules parses the ACL rules of a User and returns the text the operator applies
 // to the instance's nodes and stores in the ACL configmap: normalised by Encode, plus the
-// commands a cluster client needs on a cluster. Database rules are first checked against
-// the lowest Valkey version of the instance, because a node older than 9.1 refuses them.
+// commands a cluster client needs on a cluster. A rule an older Valkey refuses (database
+// rules need 9.1, the pathhash category 9.2) is first checked against the lowest Valkey
+// version of the instance.
 func userACLRules(aclRules string, arch core.Arch, inst interface{ SafeVersion() version.ValkeyVersion }) (string, error) {
 	rule, err := user.NewRule(aclRules)
 	if err != nil {
 		return "", err
 	}
 	// SafeVersion asks every node, so it is read only for a rule that needs a version
-	if rule.HasDatabaseRules() {
+	if rule.MinVersion() != version.ValkeyVersionUnknown {
 		if err := rule.CheckVersion(inst.SafeVersion()); err != nil {
 			return "", err
 		}
