@@ -45,7 +45,7 @@ const (
 
 	// DefaultValKeyVersion is the version of an image tagged latest: the newest
 	// version the operator supports
-	DefaultValKeyVersion = ValkeyVersion("9.1")
+	DefaultValKeyVersion = ValkeyVersion("9.2")
 )
 
 func (v ValkeyVersion) String() string {

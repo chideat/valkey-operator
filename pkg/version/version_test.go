@@ -107,7 +107,7 @@ func TestParseValkeyVersionFromImage(t *testing.T) {
 		{
 			name:    "latest",
 			args:    args{u: "valkey:latest"},
-			want:    ValkeyVersion("9.1"),
+			want:    ValkeyVersion("9.2"),
 			wantErr: false,
 		},
 	}
@@ -144,7 +144,7 @@ func TestValkeyVersion_String(t *testing.T) {
 		{
 			name: "default",
 			v:    DefaultValKeyVersion,
-			want: "9.1",
+			want: "9.2",
 		},
 	}
 	for _, tt := range tests {
@@ -229,6 +229,18 @@ func TestValkeyVersion_CustomConfigs(t *testing.T) {
 				"lazyfree-lazy-user-flush": "yes",
 			},
 		},
+		{
+			name: "9.2 cluster - same as 9.0",
+			v:    "9.2",
+			arch: core.ValkeyCluster,
+			want: map[string]string{
+				"ignore-warnings":                 "ARM64-COW-BUG",
+				"cluster-allow-replica-migration": "no",
+				"cluster-migration-barrier":       "10",
+				"latency-tracking":                "yes",
+				"lazyfree-lazy-user-flush":        "yes",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -246,6 +258,7 @@ func TestValkeyVersion_IsAtLeast(t *testing.T) {
 	}{
 		{v: "9.0", minVersion: "9.0", want: true},
 		{v: "9.1", minVersion: "9.0", want: true},
+		{v: "9.2", minVersion: "9.1", want: true},
 		{v: "8.2", minVersion: "9.0", want: false},
 		{v: "", minVersion: "9.0", want: false},
 	}

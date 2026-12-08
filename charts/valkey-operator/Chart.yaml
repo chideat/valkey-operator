@@ -68,7 +68,7 @@ annotations:
         name: my-valkey-cluster
       spec:
         arch: cluster
-        version: "9.1"
+        version: "9.2"
         replicas:
           shards: 3
           replicasOfShard: 2

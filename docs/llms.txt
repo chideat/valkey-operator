@@ -2,7 +2,7 @@
 
 > Valkey Operator is a Kubernetes operator for Valkey. It deploys and manages Valkey Cluster, Valkey Sentinel (failover) and replica instances from a single `Valkey` custom resource, with ACL users, TLS, online scaling and version upgrades. It is an independent open source project (Go, Apache 2.0) at github.com/chideat/valkey-operator, separate from the Valkey project's own valkey-io/valkey-operator.
 
-It supports Valkey 7.2, 8.0, 8.1, 9.0 and 9.1 on Kubernetes 1.33 to 1.35. The high-level `Valkey` resource is in the `rds.valkey.buf.red/v1alpha1` API group; the `Cluster`, `Failover`, `Sentinel` and `User` resources are in `valkey.buf.red/v1alpha1`.
+It supports Valkey 7.2, 8.0, 8.1, 9.0, 9.1 and 9.2 on Kubernetes 1.33 to 1.35. The high-level `Valkey` resource is in the `rds.valkey.buf.red/v1alpha1` API group; the `Cluster`, `Failover`, `Sentinel` and `User` resources are in `valkey.buf.red/v1alpha1`.
 
 ## Docs
 

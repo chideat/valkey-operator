@@ -73,7 +73,7 @@ The last of these rules in `aclRules` wins, as in `ACL SETUSER`. The operator wr
 
 Database rules (`db=` and `resetdbs`) need Valkey 9.1 or later, which the operator checks, because an older Valkey refuses them:
 
-- The admission webhook rejects a `User` with database rules whose instance's image is an older Valkey. An image tagged `latest` is taken as 9.1. When the version cannot be read from the image tag (an image by digest, a custom tag), the `User` is admitted with a warning.
+- The admission webhook rejects a `User` with database rules whose instance's image is an older Valkey. An image tagged `latest` is taken as 9.2. When the version cannot be read from the image tag (an image by digest, a custom tag), the `User` is admitted with a warning.
 - Before it applies a `User`, the operator checks the lowest version among the instance's image and its running nodes, so a user with database rules is not applied while an upgrade to 9.1 is in progress or when the version is unknown. The `User` is then `Fail`, its `message` says why, and the operator retries until the instance runs 9.1.
 
 A malformed rule, such as `db=`, `db=a`, `db=1,,2` or `db=-1`, is rejected.

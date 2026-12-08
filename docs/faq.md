@@ -25,7 +25,7 @@ The `Sentinel` resource also runs Sentinel nodes on their own, to watch Valkey i
 
 ## Which Valkey and Kubernetes versions are supported?
 
-Valkey 7.2, 8.0, 8.1, 9.0 and 9.1, on Kubernetes 1.33, 1.34 and 1.35. The table, and what each release was tested on, is in the [Operator Overview](guides/operator-overview.md#supported-valkey-versions).
+Valkey 7.2, 8.0, 8.1, 9.0, 9.1 and 9.2, on Kubernetes 1.33, 1.34 and 1.35. The table, and what each release was tested on, is in the [Operator Overview](guides/operator-overview.md#supported-valkey-versions).
 
 ## How do I install it?
 
