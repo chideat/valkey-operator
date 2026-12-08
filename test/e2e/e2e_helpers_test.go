@@ -19,6 +19,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/valkey-io/valkey-go"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -103,16 +105,28 @@ func checkInstanceConfig(ctx context.Context, inst *rdsv1alpha1.Valkey, username
 	Expect(result[key]).To(Equal(want))
 }
 
-// checkInstanceVersion runs INFO server and asserts the running version matches wantMajorMinor.
+// checkInstanceVersion runs INFO server on every node in the instance's status and asserts
+// each runs wantMajorMinor. It reads valkey_version: Valkey 8.0 and later report
+// redis_version 7.2.4 whatever their own version, for clients that check it.
 func checkInstanceVersion(ctx context.Context, inst *rdsv1alpha1.Valkey, username, password, wantMajorMinor string) {
-	c, err := newValkeyClient(ctx, inst, username, password)
-	Expect(err).To(Succeed())
-	defer c.Close()
-
-	By(fmt.Sprintf("checking running version is %s", wantMajorMinor))
-	info, err := c.Do(ctx, c.B().Info().Section("server").Build()).ToString()
-	Expect(err).To(Succeed())
-	Expect(info).To(ContainSubstring(fmt.Sprintf("redis_version:%s", wantMajorMinor)))
+	By(fmt.Sprintf("checking every node runs %s", wantMajorMinor))
+	Expect(inst.Status.Nodes).NotTo(BeEmpty())
+	for _, node := range inst.Status.Nodes {
+		addr := net.JoinHostPort(node.IP, node.Port)
+		c, err := valkey.NewClient(valkey.ClientOption{
+			Username:          username,
+			Password:          password,
+			InitAddress:       []string{addr},
+			ClientName:        "e2e-tests",
+			DisableCache:      true,
+			ForceSingleClient: true,
+		})
+		Expect(err).To(Succeed(), addr)
+		info, err := c.Do(ctx, c.B().Info().Section("server").Build()).ToString()
+		c.Close()
+		Expect(err).To(Succeed(), addr)
+		Expect(info).To(ContainSubstring(fmt.Sprintf("valkey_version:%s.", wantMajorMinor)), "node %s (%s)", node.PodName, addr)
+	}
 }
 
 // killPod deletes a pod by name and namespace and waits for it to be replaced.

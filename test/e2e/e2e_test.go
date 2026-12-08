@@ -48,7 +48,7 @@ var (
 )
 
 var (
-	supportedVersions = []string{"7.2", "8.0", "8.1", "9.0", "9.1"}
+	supportedVersions = []string{"7.2", "8.0", "8.1", "9.0", "9.1", "9.2"}
 
 	// Access modes every version is exercised against. ClusterIP is the default
 	// an instance gets when access.serviceType is unset, NodePort the exposed

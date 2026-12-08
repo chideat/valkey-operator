@@ -119,8 +119,8 @@ func (in *ValkeyReplicas) DeepCopyInto(out *ValkeyReplicas)
 
 type ValkeySpec struct {
 	// Version specifies the Valkey version to deploy.
-	// Stable: 7.2, 8.0, 8.1, 9.0, 9.1
-	// +kubebuilder:validation:Enum="7.2";"8.0";"8.1";"9.0";"9.1"
+	// Stable: 7.2, 8.0, 8.1, 9.0, 9.1, 9.2
+	// +kubebuilder:validation:Enum="7.2";"8.0";"8.1";"9.0";"9.1";"9.2"
 	Version string `json:"version"`
 
 	// Arch supports cluster, sentinel

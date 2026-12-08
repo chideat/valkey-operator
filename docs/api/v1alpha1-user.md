@@ -58,6 +58,7 @@ ACL rules follow Valkey ACL syntax. Examples:
 - `&*` - Allow access to all channels
 - `+@read -@write` - Read-only access
 - `db=0,2` - Allow access to databases 0 and 2 only (Valkey 9.1 or later)
+- `-@pathhash` - Deny the `PH*` commands of the Path Hash type (Valkey 9.2 or later)
 
 ### Database Rules
 
@@ -73,7 +74,7 @@ The last of these rules in `aclRules` wins, as in `ACL SETUSER`. The operator wr
 
 Database rules (`db=` and `resetdbs`) need Valkey 9.1 or later, which the operator checks, because an older Valkey refuses them:
 
-- The admission webhook rejects a `User` with database rules whose instance's image is an older Valkey. An image tagged `latest` is taken as 9.1. When the version cannot be read from the image tag (an image by digest, a custom tag), the `User` is admitted with a warning.
+- The admission webhook rejects a `User` with database rules whose instance's image is an older Valkey. An image tagged `latest` is taken as 9.2. When the version cannot be read from the image tag (an image by digest, a custom tag), the `User` is admitted with a warning.
 - Before it applies a `User`, the operator checks the lowest version among the instance's image and its running nodes, so a user with database rules is not applied while an upgrade to 9.1 is in progress or when the version is unknown. The `User` is then `Fail`, its `message` says why, and the operator retries until the instance runs 9.1.
 
 A malformed rule, such as `db=`, `db=a`, `db=1,,2` or `db=-1`, is rejected.
@@ -81,6 +82,10 @@ A malformed rule, such as `db=`, `db=a`, `db=1,,2` or `db=-1`, is rejected.
 The system account (`operator`) cannot have database rules, because the operator works on keys in every database. Like any user without a database rule, it has `alldbs`.
 
 Valkey checks a command that names a database, such as `SELECT`, `SWAPDB` or `MOVE`, against these rules, and a command on keys against the current database. `FLUSHDB` empties only the selected database, so `+flushdb` with `db=` lets a user empty only its own databases, while `FLUSHALL`, which empties every database, needs access to all of them. See the [Valkey ACL documentation](https://valkey.io/topics/acl/) for the details.
+
+### The Path Hash Category
+
+Valkey 9.2 adds the category `pathhash`, which holds the `PH*` commands of the Path Hash type. Rules on it (`+@pathhash`, `-@pathhash`) need Valkey 9.2 or later, and the operator checks them as it checks the database rules: the admission webhook rejects them for an instance whose image is older, and the operator applies them only once every node runs 9.2.
 
 ## Example
 
