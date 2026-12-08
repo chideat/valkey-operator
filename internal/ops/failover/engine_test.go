@@ -21,10 +21,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/chideat/valkey-operator/api/core"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
 	"github.com/chideat/valkey-operator/internal/builder/aclbuilder"
 	"github.com/chideat/valkey-operator/internal/testutil"
+	"github.com/chideat/valkey-operator/internal/valkey/failover/monitor"
 	"github.com/chideat/valkey-operator/pkg/kubernetes/clientset/mocks"
+	"github.com/chideat/valkey-operator/pkg/types"
+	"github.com/chideat/valkey-operator/pkg/valkey"
+	"github.com/chideat/valkey-operator/pkg/version"
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/mock"
 	corev1 "k8s.io/api/core/v1"
@@ -70,5 +75,51 @@ func TestRuleEngine_isPasswordChanged_surfacesACLLoadError(t *testing.T) {
 	}
 	if res.Err() == nil || !strings.Contains(res.Err().Error(), "load default user password failed") {
 		t.Errorf("Err() = %v, want load default user password error", res.Err())
+	}
+}
+
+// unmonitoredMonitor is a FailoverMonitor whose nodes are not all monitored, as when the
+// primary of a replica instance has restarted with a new address.
+type unmonitoredMonitor struct{}
+
+func (unmonitoredMonitor) Policy() v1alpha1.FailoverPolicy { return v1alpha1.ManualFailoverPolicy }
+func (unmonitoredMonitor) Master(ctx context.Context, flags ...bool) (*valkey.SentinelMonitorNode, error) {
+	return nil, monitor.ErrNoMaster
+}
+func (unmonitoredMonitor) Replicas(ctx context.Context) ([]*valkey.SentinelMonitorNode, error) {
+	return nil, nil
+}
+func (unmonitoredMonitor) Inited(ctx context.Context) (bool, error)           { return true, nil }
+func (unmonitoredMonitor) AllNodeMonitored(ctx context.Context) (bool, error) { return false, nil }
+func (unmonitoredMonitor) UpdateConfig(ctx context.Context, params map[string]string) error {
+	return nil
+}
+func (unmonitoredMonitor) Failover(ctx context.Context) error                       { return nil }
+func (unmonitoredMonitor) Monitor(ctx context.Context, node types.ValkeyNode) error { return nil }
+func (unmonitoredMonitor) Reset(ctx context.Context) error                          { return nil }
+
+// While the pods rolled to another version, isConfigChanged returned CommandEnsureResource
+// and Inspect never reached the node checks. A replica instance, which has no sentinel,
+// then kept its restarted primary: it came back empty, and the StatefulSet restarted the
+// replica that still had the data.
+func TestRuleEngine_versionRollStillHealsTheMonitor(t *testing.T) {
+	ctx := context.Background()
+	// the fake node runs 8.0; the instance is being moved to 9.2
+	inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{
+		ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "ns"},
+	}).WithVersion(version.ValkeyVersion("9.2")).
+		WithNodes(testutil.NewFakeValkeyNode("rfr-demo-0", "10.0.0.1", 6379, core.NodeRoleReplica)).
+		WithMonitor(unmonitoredMonitor{})
+
+	engine, err := NewRuleEngine(mocks.NewClientSet(t), record.NewFakeRecorder(10), logr.Discard())
+	if err != nil {
+		t.Fatalf("NewRuleEngine() error = %v", err)
+	}
+
+	if res := engine.isConfigChanged(ctx, inst, logr.Discard()); res != nil {
+		t.Fatalf("isConfigChanged() = %s during a version roll, want nil so the node checks run", res.NextCommand())
+	}
+	if res := engine.isNodesHealthy(ctx, inst, logr.Discard()); res == nil || res.NextCommand() != CommandHealMonitor {
+		t.Errorf("isNodesHealthy() = %v, want %s", res, CommandHealMonitor)
 	}
 }
