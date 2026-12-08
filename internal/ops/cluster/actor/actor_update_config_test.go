@@ -158,3 +158,13 @@ func TestUpdateConfig_RefusedChangedValueRequeues(t *testing.T) {
 	assert.Error(t, result.Err())
 	assert.Zero(t, inst.Restarts())
 }
+
+// A refused reset followed by an accepted one still restarts: each reset is its own Setup,
+// as Setup may report only the error of its last command.
+func TestUpdateConfig_RefusedDefaultBeforeAnAcceptedOneRestarts(t *testing.T) {
+	node := readyNode().WithSetupRefusing("hz")
+	inst, result := updateConfigTest(t, nil, "hz 50\nslowlog-max-len 1024\n", node)
+
+	assert.Nil(t, result)
+	assert.Equal(t, 1, inst.Restarts())
+}

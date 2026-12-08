@@ -126,16 +126,16 @@ func (a *actorUpdateConfigMap) Do(ctx context.Context, val types.Instance) *acto
 		}
 	}
 
-	if !restart && len(resets) > 0 {
-		margs := make([][]any, 0, len(resets))
-		for _, key := range slices.Sorted(maps.Keys(resets)) {
-			logger.V(2).Info("reset removed config", "key", key, "value", resets[key])
-			margs = append(margs, []any{"config", "set", key, resets[key]})
+	// one Setup per reset, as Setup may report only the error of its last command
+	for _, key := range slices.Sorted(maps.Keys(resets)) {
+		if restart {
+			break
 		}
-		if err := setup(margs); err != nil {
+		logger.V(2).Info("reset removed config", "key", key, "value", resets[key])
+		if err := setup([][]any{{"config", "set", key, resets[key]}}); err != nil {
 			// the defaults come from a table, not from the user, so a node that refuses one
 			// is restarted instead: the restart leaves it the value its config file gives it
-			logger.Error(err, "reset removed configs failed, restart instead")
+			logger.Error(err, "reset removed config failed, restart instead", "key", key)
 			restart = true
 		}
 	}

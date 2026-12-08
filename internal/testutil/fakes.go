@@ -56,6 +56,7 @@ type FakeValkeyNode struct {
 	info         vkcli.NodeInfo
 	ready        bool
 	setupErr     error
+	setupRefuse  string
 	setups       [][]any
 }
 
@@ -90,6 +91,14 @@ func (m *FakeValkeyNode) WithSetupErr(err error) *FakeValkeyNode {
 	return m
 }
 
+// WithSetupRefusing makes Setup return an error when the last command of a call sets the
+// given config. Like ValkeyNode.Setup before it returned every error, it reports only the
+// error of its last command.
+func (m *FakeValkeyNode) WithSetupRefusing(key string) *FakeValkeyNode {
+	m.setupRefuse = key
+	return m
+}
+
 // Setups returns the commands each Setup call received, in order.
 func (m *FakeValkeyNode) Setups() [][]any { return m.setups }
 // WithReplicaOfErr makes ReplicaOf return the given error.
@@ -118,6 +127,9 @@ func (m *FakeValkeyNode) ConfigedMasterIP() string              { return "" }
 func (m *FakeValkeyNode) ConfigedMasterPort() string            { return "" }
 func (m *FakeValkeyNode) Setup(ctx context.Context, margs ...[]any) error {
 	m.setups = append(m.setups, margs...)
+	if n := len(margs); n > 0 && m.setupRefuse != "" && len(margs[n-1]) > 2 && margs[n-1][2] == m.setupRefuse {
+		return fmt.Errorf("ERR CONFIG SET failed (possibly related to argument '%s')", m.setupRefuse)
+	}
 	return m.setupErr
 }
 func (m *FakeValkeyNode) ReplicaOf(ctx context.Context, ip, port string) error {
