@@ -130,6 +130,28 @@ func commonAdditionalSpecs(archLabel string) []Spec {
 			},
 		},
 		{
+			Name:    "a removed config gets its default on the running nodes",
+			Labels:  []string{archLabel, "config", "remove-config"},
+			Timeout: 15 * time.Minute,
+			Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+				password := defaultUserPassword(ctx, inst)
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+				if inst.Spec.CustomConfigs == nil {
+					inst.Spec.CustomConfigs = map[string]string{}
+				}
+				inst.Spec.CustomConfigs["slowlog-max-len"] = "1234"
+				Expect(k8sClient.Update(ctx, inst)).To(Succeed())
+				checkNodesConfig(ctx, inst, valkeyDefaultUsername, password, "slowlog-max-len", "1234", time.Minute*5)
+
+				By("removing the custom config")
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+				delete(inst.Spec.CustomConfigs, "slowlog-max-len")
+				Expect(k8sClient.Update(ctx, inst)).To(Succeed())
+				// 128 is the default of every supported version
+				checkNodesConfig(ctx, inst, valkeyDefaultUsername, password, "slowlog-max-len", "128", time.Minute*5)
+			},
+		},
+		{
 			Name:   "hash, list, sorted set, and set operations",
 			Labels: []string{archLabel, "datatypes"},
 			Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {

@@ -19,6 +19,8 @@ package builder
 import (
 	"reflect"
 	"testing"
+
+	"github.com/chideat/valkey-operator/pkg/version"
 )
 
 func TestIsForbiddenValkeyConfig(t *testing.T) {
@@ -66,6 +68,29 @@ func TestIsForbiddenValkeyConfig(t *testing.T) {
 		t.Run(tt.key, func(t *testing.T) {
 			if got := IsForbiddenValkeyConfig(tt.key); got != tt.want {
 				t.Errorf("IsForbiddenValkeyConfig(%q) = %v, want %v", tt.key, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsACLConfig(t *testing.T) {
+	tests := []struct {
+		key  string
+		want bool
+	}{
+		{"user", true},
+		{"role", true},
+		{" User ", true},
+		{"ROLE", true},
+		{"aclfile", false},
+		{"acllog-max-len", false},
+		{"maxmemory", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			if got := IsACLConfig(tt.key); got != tt.want {
+				t.Errorf("IsACLConfig(%q) = %v, want %v", tt.key, got, tt.want)
 			}
 		})
 	}
@@ -401,6 +426,53 @@ func TestValkeyConfigDiff(t *testing.T) {
 			compareNilOrEqual(t, "added", added, tt.wantAdded)
 			compareNilOrEqual(t, "changed", changed, tt.wantChanged)
 			compareNilOrEqual(t, "deleted", deleted, tt.wantDeleted)
+		})
+	}
+}
+
+// A config removed from the config file kept its value on the running nodes until their
+// next restart: the update-config actors dropped it from the ConfigMap and applied nothing.
+func TestResetRemovedValkeyConfigs(t *testing.T) {
+	removed := func(keys ...string) ValkeyConfig {
+		conf := ValkeyConfig{}
+		for _, key := range keys {
+			conf[key] = ValkeyConfigValues{"x"}
+		}
+		return conf
+	}
+	tests := []struct {
+		name        string
+		ver         string
+		removed     ValkeyConfig
+		kept        ValkeyConfig
+		wantResets  map[string]string
+		wantRestart bool
+	}{
+		{name: "configs with a default", ver: "9.2", removed: removed("slowlog-max-len", "maxmemory-policy", "Hz"),
+			wantResets: map[string]string{"slowlog-max-len": "128", "maxmemory-policy": "noeviction", "hz": "10"}},
+		{name: "a default of several words", ver: "8.0", removed: removed("save"),
+			wantResets: map[string]string{"save": "3600 1 300 100 60 10000"}},
+		{name: "a config read only at startup", ver: "9.2", removed: removed("databases"), wantRestart: true},
+		{name: "a config a start script sets", ver: "9.2", removed: removed("tls-replication"), wantRestart: true},
+		{name: "an alias of a config a start script sets", ver: "9.2", removed: removed("slave-priority"), wantRestart: true},
+		{name: "a config whose default depends on the host", ver: "9.2", removed: removed("maxclients"), wantRestart: true},
+		{name: "no config", ver: "9.2", removed: removed("maxmemroy-policy"), wantRestart: true},
+		{name: "a user line", ver: "9.2", removed: removed("user"), wantRestart: true},
+		{name: "a version without defaults", ver: "10.0", removed: removed("slowlog-max-len"), wantRestart: true},
+		{name: "a deprecated name", ver: "9.2", removed: removed("dynamic-hz")},
+		{name: "renamed to the name it is an alias of", ver: "9.2", removed: removed("slave-read-only"),
+			kept: ValkeyConfig{"replica-read-only": {"no"}}},
+		{name: "renamed to an alias", ver: "9.2", removed: removed("commandlog-slow-execution-max-len"),
+			kept: ValkeyConfig{"slowlog-max-len": {"256"}}},
+		{name: "both kinds", ver: "9.2", removed: removed("hz", "databases"),
+			wantResets: map[string]string{"hz": "10"}, wantRestart: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resets, restart := ResetRemovedValkeyConfigs(version.ValkeyVersion(tt.ver), tt.removed, tt.kept)
+			if !reflect.DeepEqual(resets, tt.wantResets) || restart != tt.wantRestart {
+				t.Errorf("ResetRemovedValkeyConfigs() = %v, %v, want %v, %v", resets, restart, tt.wantResets, tt.wantRestart)
+			}
 		})
 	}
 }

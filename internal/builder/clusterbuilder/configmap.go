@@ -111,7 +111,7 @@ func buildValkeyConfigs(cluster types.ClusterInstance) (string, error) {
 	}
 
 	for k, v := range configMap {
-		if builder.IsForbiddenValkeyConfig(k) {
+		if builder.IsForbiddenValkeyConfig(k) || builder.IsACLConfig(k) {
 			continue
 		}
 
