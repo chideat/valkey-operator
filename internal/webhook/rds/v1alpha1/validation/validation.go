@@ -189,6 +189,18 @@ func ValidateOverwrites(arch core.Arch, overwrites []core.Overwrite, sentinel *v
 // they belong to modules, which are loaded at startup and define their own. A version the
 // name table does not cover is not checked for names.
 func ValidateCustomConfigs(ver string, configs map[string]string, oldVer string, oldConfigs map[string]string) error {
+	return validateConfigNames(field.NewPath("spec", "customConfigs"), ver, configs, oldVer, oldConfigs, true)
+}
+
+// ValidateSentinelCustomConfigs checks the names in spec.sentinel.customConfigs the same
+// way, for the sentinel nodes the operator runs with the image of the instance's version.
+// Those nodes load no ACL file, so user and role are allowed there.
+func ValidateSentinelCustomConfigs(ver string, configs map[string]string, oldVer string, oldConfigs map[string]string) error {
+	return validateConfigNames(field.NewPath("spec", "sentinel", "customConfigs"), ver, configs, oldVer, oldConfigs, false)
+}
+
+func validateConfigNames(fldPath *field.Path, ver string, configs map[string]string,
+	oldVer string, oldConfigs map[string]string, aclFile bool) error {
 	keys := make([]string, 0, len(configs))
 	for key, val := range configs {
 		if old, ok := oldConfigs[key]; ok && old == val && ver == oldVer {
@@ -199,11 +211,10 @@ func ValidateCustomConfigs(ver string, configs map[string]string, oldVer string,
 	sort.Strings(keys)
 
 	var errs field.ErrorList
-	fldPath := field.NewPath("spec", "customConfigs")
 	for _, key := range keys {
 		switch {
 		case builder.IsForbiddenValkeyConfig(key):
-		case builder.IsACLConfig(key):
+		case aclFile && builder.IsACLConfig(key):
 			errs = append(errs, field.Forbidden(fldPath.Key(key),
 				"define users and roles with User resources: the nodes load accounts from an ACL file and refuse to start when the config file defines them too"))
 		case strings.Contains(key, "."):
