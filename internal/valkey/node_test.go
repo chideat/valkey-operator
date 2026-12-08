@@ -98,3 +98,47 @@ func TestValidateACLPasswordRules(t *testing.T) {
 		})
 	}
 }
+
+// A user is applied with one ACL SETUSER, so that Valkey takes all of it or none of it, and
+// keeps the subscribers of channels the rules still allow.
+func TestACLSetUserCommand(t *testing.T) {
+	tests := []struct {
+		name      string
+		passwords []string
+		rules     string
+		want      []any
+	}{
+		{
+			name:      "passwords and rules",
+			passwords: []string{">secret", "#5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"},
+			rules:     "+@all -acl ~* &*",
+			want: []any{"ACL", "SETUSER", "app", "reset",
+				">secret", "#5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8",
+				"+@all", "-acl", "~*", "&*", "on"},
+		},
+		{
+			name:  "no password",
+			rules: "+get ~app:*",
+			want:  []any{"ACL", "SETUSER", "app", "reset", "nopass", "+get", "~app:*", "on"},
+		},
+		{
+			name:      "extra spaces between rules make no empty rule",
+			passwords: []string{">secret"},
+			rules:     " +get  ~app:* db=2 ",
+			want:      []any{"ACL", "SETUSER", "app", "reset", ">secret", "+get", "~app:*", "db=2", "on"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := aclSetUserCommand("app", tt.passwords, tt.rules)
+			if len(got) != len(tt.want) {
+				t.Fatalf("aclSetUserCommand() = %v, want %v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("aclSetUserCommand() = %v, want %v", got, tt.want)
+				}
+			}
+		})
+	}
+}
