@@ -690,3 +690,26 @@ func TestValidateCustomConfigs(t *testing.T) {
 		})
 	}
 }
+
+// The sentinel nodes read spec.sentinel.customConfigs from their config file the same way;
+// they load no ACL file, so user and role stay theirs to define.
+func TestValidateSentinelCustomConfigs(t *testing.T) {
+	tests := []struct {
+		name    string
+		configs map[string]string
+		wantErr string
+	}{
+		{name: "known configs", configs: map[string]string{"tcp-keepalive": "300", "sentinel": "resolve-hostnames yes"}},
+		{name: "users and roles", configs: map[string]string{"user": "bob on nopass", "role": "pingers +ping"}},
+		{name: "a name that is no directive", configs: map[string]string{"sentinel-down-after-milliseconds": "30000"},
+			wantErr: `spec.sentinel.customConfigs[sentinel-down-after-milliseconds]: Invalid value: "sentinel-down-after-milliseconds": Valkey 9.2 has no config of this name`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateSentinelCustomConfigs("9.2", tt.configs, "", nil)
+			if tt.wantErr == "" && err != nil || tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
