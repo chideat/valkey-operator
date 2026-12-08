@@ -59,6 +59,29 @@ func TestIsForbiddenValkeyConfig(t *testing.T) {
 	}
 }
 
+func TestIsACLConfig(t *testing.T) {
+	tests := []struct {
+		key  string
+		want bool
+	}{
+		{"user", true},
+		{"role", true},
+		{" User ", true},
+		{"ROLE", true},
+		{"aclfile", false},
+		{"acllog-max-len", false},
+		{"maxmemory", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			if got := IsACLConfig(tt.key); got != tt.want {
+				t.Errorf("IsACLConfig(%q) = %v, want %v", tt.key, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestValkeyConfigValuesString(t *testing.T) {
 	tests := []struct {
 		name   string

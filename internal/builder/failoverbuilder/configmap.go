@@ -90,7 +90,7 @@ func GenerateConfigMap(inst types.FailoverInstance) (*corev1.ConfigMap, error) {
 	}
 
 	for k, v := range configMap {
-		if builder.IsForbiddenValkeyConfig(k) {
+		if builder.IsForbiddenValkeyConfig(k) || builder.IsACLConfig(k) {
 			continue
 		}
 
