@@ -129,7 +129,7 @@ func GetValkeyExporterImage(obj v1.Object) string {
 		}
 	}
 	imgName := Getenv("DEFAULT_EXPORTER_IMAGE_NAME", "oliver006/redis_exporter")
-	imgVersion := Getenv("DEFAULT_EXPORTER_VERSION", "v1.67.0-alpine")
+	imgVersion := Getenv("DEFAULT_EXPORTER_VERSION", "v1.99.0-alpine")
 	return GetFullImageURL(imgName, imgVersion)
 }
 
