@@ -53,6 +53,7 @@ type FakeValkeyNode struct {
 	port         int
 	role         core.NodeRole
 	replicaOfErr error
+	info         vkcli.NodeInfo
 }
 
 var _ types.ValkeyNode = (*FakeValkeyNode)(nil)
@@ -65,6 +66,12 @@ func NewFakeValkeyNode(name, ip string, port int, role core.NodeRole) *FakeValke
 		port:       port,
 		role:       role,
 	}
+}
+
+// WithInfo sets what Info returns, such as the dbsize and the uptime.
+func (m *FakeValkeyNode) WithInfo(info vkcli.NodeInfo) *FakeValkeyNode {
+	m.info = info
+	return m
 }
 
 // WithReplicaOfErr makes ReplicaOf return the given error.
@@ -101,7 +108,7 @@ func (m *FakeValkeyNode) SetACLUser(ctx context.Context, username string, passwo
 func (m *FakeValkeyNode) Query(ctx context.Context, cmd string, args ...any) (any, error) {
 	return nil, nil
 }
-func (m *FakeValkeyNode) Info() vkcli.NodeInfo                     { return vkcli.NodeInfo{} }
+func (m *FakeValkeyNode) Info() vkcli.NodeInfo                     { return m.info }
 func (m *FakeValkeyNode) ClusterInfo() vkcli.ClusterNodeInfo       { return vkcli.ClusterNodeInfo{} }
 func (m *FakeValkeyNode) IPort() int                               { return m.port }
 func (m *FakeValkeyNode) InternalIPort() int                       { return m.port }

@@ -17,6 +17,7 @@ limitations under the License.
 package actor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -342,10 +343,7 @@ func (a *actorHealMaster) candidatePicker(ctx context.Context, nodes []types.Val
 	} else if len(readyNodes) > 1 {
 		// check nodes with most data
 		slices.SortStableFunc(readyNodes, func(i, j types.ValkeyNode) int {
-			if i.Info().Dbsize >= j.Info().Dbsize {
-				return 1
-			}
-			return -1
+			return cmp.Compare(j.Info().Dbsize, i.Info().Dbsize)
 		})
 
 		for _, node := range readyNodes {
@@ -381,10 +379,7 @@ func (a *actorHealMaster) candidatePicker(ctx context.Context, nodes []types.Val
 	} else if len(readyNodes) > 1 {
 		// check nodes with most data
 		slices.SortStableFunc(readyNodes, func(i, j types.ValkeyNode) int {
-			if i.Info().Dbsize >= j.Info().Dbsize {
-				return 1
-			}
-			return -1
+			return cmp.Compare(j.Info().Dbsize, i.Info().Dbsize)
 		})
 
 		for _, node := range readyNodes {
@@ -397,10 +392,7 @@ func (a *actorHealMaster) candidatePicker(ctx context.Context, nodes []types.Val
 
 	// selected uptime longest node as master
 	slices.SortStableFunc(nodes, func(i, j types.ValkeyNode) int {
-		if i.Info().UptimeInSeconds >= j.Info().UptimeInSeconds {
-			return 1
-		}
-		return -1
+		return cmp.Compare(j.Info().UptimeInSeconds, i.Info().UptimeInSeconds)
 	})
 	return nodes[0]
 }
