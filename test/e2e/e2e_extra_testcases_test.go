@@ -30,6 +30,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/valkey-io/valkey-go"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -108,6 +109,80 @@ func commonAdditionalSpecs(archLabel string) []Spec {
 
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
 				checkInstanceConfig(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst), "slowlog-log-slower-than", "9999")
+			},
+		},
+		{
+			// The operator applies a user again whenever it reconciles it: when the user
+			// changes, and for every user each time the operator starts. Rules that keep a
+			// channel must keep the user's subscribers connected.
+			Name:   "re-applying a user keeps its subscribers",
+			Labels: []string{archLabel, "user", "pubsub"},
+			Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+				const username, channel = "subscriber", "e2e-subscriber"
+				password, _ := security.GeneratePassword(12)
+				createInstanceUser(ctx, inst, username, password, "+@all ~* &* -acl")
+
+				sub, err := newValkeyClient(ctx, inst, username, password)
+				Expect(err).To(Succeed())
+				defer sub.Close()
+				subCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				received := make(chan string, 64)
+				ended := make(chan error, 1)
+				go func() {
+					defer GinkgoRecover()
+					ended <- sub.Receive(subCtx, sub.B().Subscribe().Channel(channel).Build(), func(m valkey.PubSubMessage) {
+						received <- m.Message
+					})
+				}()
+
+				pub, err := newValkeyClient(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+				Expect(err).To(Succeed())
+				defer pub.Close()
+				publishUntilReceived := func(msg string) {
+					Eventually(func() bool {
+						_ = pub.Do(ctx, pub.B().Publish().Channel(channel).Message(msg).Build()).Error()
+						for {
+							select {
+							case m := <-received:
+								if m == msg {
+									return true
+								}
+							case <-time.After(time.Second):
+								return false
+							}
+						}
+					}).WithTimeout(time.Minute).WithPolling(time.Second).Should(BeTrue(), "the subscriber did not receive %q", msg)
+				}
+				publishUntilReceived("before")
+
+				By("changing the user's rules, which the operator applies to every node")
+				var u v1alpha1.User
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: inst.Namespace, Name: generateValkeyUserInstanceName(inst, username)}, &u)).To(Succeed())
+				u.Spec.AclRules = "+@all ~* &* -acl -echo"
+				Expect(k8sClient.Update(ctx, &u)).To(Succeed())
+				// applied once a new connection of the user is refused ECHO, which is harmless and,
+				// unlike DEBUG, not refused by a server option before the ACL check
+				Eventually(func() error {
+					c, err := newValkeyClient(ctx, inst, username, password)
+					if err != nil {
+						return err
+					}
+					defer c.Close()
+					err = c.Do(ctx, c.B().Echo().Message("e2e").Build()).Error()
+					if err != nil && strings.Contains(err.Error(), "NOPERM") {
+						return nil
+					}
+					return fmt.Errorf("ECHO is still allowed: %v", err)
+				}).WithTimeout(time.Minute * 2).WithPolling(time.Second * 5).Should(Succeed())
+				Eventually(func() v1alpha1.UserPhase {
+					_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(&u), &u)
+					return u.Status.Phase
+				}).WithTimeout(time.Minute).WithPolling(time.Second * 5).Should(Equal(v1alpha1.UserReady))
+
+				publishUntilReceived("after")
+				Expect(ended).NotTo(Receive(), "the subscription ended when the user was applied again")
 			},
 		},
 		{
