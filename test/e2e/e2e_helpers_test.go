@@ -129,6 +129,45 @@ func checkInstanceVersion(ctx context.Context, inst *rdsv1alpha1.Valkey, usernam
 	}
 }
 
+// checkNodesConfig waits until CONFIG GET key returns want on every node in the instance's
+// status, which it reads again on each try: a rolling restart replaces the pods and their
+// addresses.
+func checkNodesConfig(ctx context.Context, inst *rdsv1alpha1.Valkey, username, password, key, want string, timeout time.Duration) {
+	By(fmt.Sprintf("checking every node has %s = %s", key, want))
+	Eventually(func() error {
+		var cur rdsv1alpha1.Valkey
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), &cur); err != nil {
+			return err
+		}
+		if len(cur.Status.Nodes) == 0 {
+			return fmt.Errorf("no nodes in status")
+		}
+		for _, node := range cur.Status.Nodes {
+			addr := net.JoinHostPort(node.IP, node.Port)
+			c, err := valkey.NewClient(valkey.ClientOption{
+				Username:          username,
+				Password:          password,
+				InitAddress:       []string{addr},
+				ClientName:        "e2e-tests",
+				DisableCache:      true,
+				ForceSingleClient: true,
+			})
+			if err != nil {
+				return fmt.Errorf("node %s (%s): %w", node.PodName, addr, err)
+			}
+			vals, err := c.Do(ctx, c.B().ConfigGet().Parameter(key).Build()).AsStrMap()
+			c.Close()
+			if err != nil {
+				return fmt.Errorf("node %s (%s): %w", node.PodName, addr, err)
+			}
+			if got := vals[key]; got != want {
+				return fmt.Errorf("node %s (%s) has %s = %q, want %q", node.PodName, addr, key, got, want)
+			}
+		}
+		return nil
+	}).WithTimeout(timeout).WithPolling(time.Second * 10).Should(Succeed())
+}
+
 // killPod deletes a pod by name and namespace and waits for it to be replaced.
 func killPod(ctx context.Context, namespace, podName string) {
 	By(fmt.Sprintf("killing pod %s/%s", namespace, podName))
