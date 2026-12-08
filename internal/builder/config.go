@@ -72,6 +72,7 @@ var ValkeyConfigRestartPolicy = map[string]ValkeyConfigSettingRule{
 	"tls-ca-cert-dir":  Forbid,
 	"unixsocket":       Forbid,
 	"unixsocketperm":   Forbid,
+	"unixsocketgroup":  Forbid,
 	"daemonize":        Forbid,
 	"supervised":       Forbid,
 	"pidfile":          Forbid,
@@ -82,6 +83,7 @@ var ValkeyConfigRestartPolicy = map[string]ValkeyConfigSettingRule{
 	"always-show-logo": Forbid,
 	"dbfilename":       Forbid,
 	"appendfilename":   Forbid,
+	"appenddirname":    Forbid,
 	"dir":              Forbid,
 	"slaveof":          Forbid,
 	"replicaof":        Forbid,
@@ -107,6 +109,7 @@ var ValkeyConfigRestartPolicy = map[string]ValkeyConfigSettingRule{
 	"replica-announce-port":    Forbid,
 	"cluster-enabled":          Forbid,
 	"cluster-config-file":      Forbid,
+	"cluster-port":             Forbid, // the pods expose and announce the default bus port
 
 	// RequireRestart
 	"tcp-backlog":         RequireRestart,
@@ -118,6 +121,28 @@ var ValkeyConfigRestartPolicy = map[string]ValkeyConfigSettingRule{
 	"loadmodule":          RequireRestart,
 	// Valkey 9.2 reads it only at startup and refuses CONFIG SET
 	"forkless-infrastructure-enabled": RequireRestart,
+	// The other configs Valkey 7.2 to 9.2 read only at startup (IMMUTABLE_CONFIG)
+	"aof-rewrite-cpulist":      RequireRestart,
+	"aof_rewrite_cpulist":      RequireRestart,
+	"bgsave-cpulist":           RequireRestart,
+	"bgsave_cpulist":           RequireRestart,
+	"bio-cpulist":              RequireRestart,
+	"bio_cpulist":              RequireRestart,
+	"server-cpulist":           RequireRestart,
+	"server_cpulist":           RequireRestart,
+	"cluster-databases":        RequireRestart,
+	"disable-thp":              RequireRestart,
+	"enable-debug-assert":      RequireRestart,
+	"enable-debug-command":     RequireRestart,
+	"enable-module-command":    RequireRestart,
+	"enable-protected-configs": RequireRestart,
+	"hash-seed":                RequireRestart,
+	"mptcp":                    RequireRestart,
+	"repl-mptcp":               RequireRestart,
+	"rdma-completion-vector":   RequireRestart,
+	"rdma-rx-size":             RequireRestart,
+	"set-proc-title":           RequireRestart,
+	"socket-mark-id":           RequireRestart,
 }
 
 // IsForbiddenValkeyConfig reports whether a config directive may never be rendered into a
