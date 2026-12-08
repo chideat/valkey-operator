@@ -82,10 +82,10 @@ spec:
   access:
     serviceType: ClusterIP
     defaultPasswordSecret: sentinel-password
+  # directives of the sentinel config file; the timeouts of a monitored instance go in
+  # spec.sentinel.monitorConfig of the Valkey resource instead
   customConfigs:
-    sentinel-down-after-milliseconds: "30000"
-    sentinel-failover-timeout: "180000"
-    sentinel-parallel-syncs: "1"
+    loglevel: "notice"
   exporter:
     resources:
       requests:
