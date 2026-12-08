@@ -127,12 +127,21 @@ access:
 
 ### ACL Configuration
 
-Use ACL instead of simple passwords:
+Define accounts with `User` resources. The operator writes the ACL file the nodes load, and drops `requirepass` and `aclfile` from `customConfigs`, so they have no effect there. The default user gets a generated password (see [Passwords](user-guide.md#passwords)); another account looks like this:
 
 ```yaml
-customConfigs:
-  requirepass: ""              # Disable password auth
-  aclfile: "/data/users.acl"   # Use ACL file
+apiVersion: valkey.buf.red/v1alpha1
+kind: User
+metadata:
+  name: app-user
+spec:
+  accountType: custom
+  arch: cluster
+  username: myapp
+  passwordSecrets:
+    - app-user-password
+  aclRules: "+@read +@write -@dangerous ~app:* &notifications:*"
+  instanceName: my-valkey
 ```
 
 ### Pod Security Context
