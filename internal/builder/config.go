@@ -126,6 +126,19 @@ func IsForbiddenValkeyConfig(key string) bool {
 	return ValkeyConfigRestartPolicy[strings.ToLower(strings.TrimSpace(key))] == Forbid
 }
 
+// IsACLConfig reports whether a config directive defines ACL users or roles ("role" exists
+// from Valkey 9.2). The cluster and failover nodes always start with --aclfile, where the
+// operator writes the accounts of the User resources, and Valkey refuses to start when the
+// config file defines users or roles as well, so their renderers must drop these. Sentinel
+// nodes run without an ACL file and accept them, which is why they are not Forbid.
+func IsACLConfig(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "user", "role":
+		return true
+	}
+	return false
+}
+
 type ValkeyConfigValues []string
 
 func (v *ValkeyConfigValues) String() string {
