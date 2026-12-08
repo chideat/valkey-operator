@@ -41,6 +41,11 @@ func TestIsForbiddenValkeyConfig(t *testing.T) {
 		{"tls-alt-key-file-pass", true},
 		{"TLS-Alt-Key-File-Pass", true},
 		{"aclfile", true},
+		// the bus port is fixed in the pods and announced, the file layout and the unix
+		// socket are the operator's
+		{"cluster-port", true},
+		{"appenddirname", true},
+		{"unixsocketgroup", true},
 
 		// Valkey matches directive names case-insensitively, so a differently-cased key
 		// must not slip past the filter and reach a rendered config file.
@@ -66,6 +71,33 @@ func TestIsForbiddenValkeyConfig(t *testing.T) {
 	}
 }
 
+// immutableValkeyConfigs are the configs, aliases included, that Valkey 7.2, 8.0, 8.1,
+// 9.0, 9.1 and 9.2 flag IMMUTABLE_CONFIG in src/config.c: CONFIG SET refuses them.
+// client-default-resp and req-res-logfile are left out, as release builds do not have them
+// (they are compiled only with LOG_REQ_RES). Add the new ones when a version is supported.
+var immutableValkeyConfigs = []string{
+	"aclfile", "always-show-logo", "aof-rewrite-cpulist", "aof_rewrite_cpulist",
+	"appenddirname", "appendfilename", "bgsave-cpulist", "bgsave_cpulist", "bio-cpulist",
+	"bio_cpulist", "cluster-config-file", "cluster-databases", "cluster-enabled",
+	"cluster-port", "daemonize", "databases", "disable-thp", "enable-debug-assert",
+	"enable-debug-command", "enable-module-command", "enable-protected-configs",
+	"forkless-infrastructure-enabled", "hash-seed", "io-threads", "io-threads-do-reads",
+	"logfile", "mptcp", "pidfile", "rdbchecksum", "rdma-completion-vector", "rdma-rx-size",
+	"repl-mptcp", "replicaof", "server-cpulist", "server_cpulist", "set-proc-title",
+	"slaveof", "socket-mark-id", "supervised", "syslog-enabled", "syslog-facility",
+	"syslog-ident", "tcp-backlog", "unixsocket", "unixsocketgroup", "unixsocketperm",
+}
+
+// A custom config Valkey reads only at startup is either forbidden or rolls the pods.
+// Applied with CONFIG SET, which refuses it, the update fails and is retried forever.
+func TestValkeyConfigRestartPolicy_CoversImmutableConfigs(t *testing.T) {
+	for _, key := range immutableValkeyConfigs {
+		if policy := ValkeyConfigRestartPolicy[key]; policy != Forbid && policy != RequireRestart {
+			t.Errorf("ValkeyConfigRestartPolicy[%q] = %q, want %q or %q", key, policy, RequireRestart, Forbid)
+		}
+	}
+}
+
 // A config Valkey reads only at startup refuses CONFIG SET, so a change to it must roll
 // the pods; applied live, the update fails and is retried forever.
 func TestValkeyConfigRestartPolicy(t *testing.T) {
@@ -77,6 +109,10 @@ func TestValkeyConfigRestartPolicy(t *testing.T) {
 		{"io-threads", RequireRestart},
 		// immutable from Valkey 9.2
 		{"forkless-infrastructure-enabled", RequireRestart},
+		{"cluster-databases", RequireRestart},
+		{"hash-seed", RequireRestart},
+		{"enable-debug-command", RequireRestart},
+		{"server_cpulist", RequireRestart},
 		// modifiable at runtime in Valkey 9.2
 		{"forkless-policy", ""},
 		{"repl-compression", ""},
