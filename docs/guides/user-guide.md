@@ -240,7 +240,7 @@ spec:
       effect: NoSchedule
 ```
 
-`customConfigs` takes directives of the Valkey config file. The webhook refuses a name that the instance's Valkey version does not know, because the nodes would refuse to start with it, and it refuses `user` and `role`: accounts are `User` resources (see [Passwords](#passwords)). Names with a dot belong to modules and are not checked. On an update, only the keys that are added or changed are checked, unless `version` changes too.
+`customConfigs` takes directives of the Valkey config file. The webhook refuses a name that the instance's Valkey version does not know, because the nodes would refuse to start with it, and it refuses `user` and `role`: accounts are `User` resources (see [Passwords](#passwords)). It checks the names in `sentinel.customConfigs` the same way, but allows `user` and `role` there, because the sentinel nodes load no ACL file. Names with a dot belong to modules and are not checked. On an update, only the keys that are added or changed are checked, unless `version` changes too.
 
 ### Secure Valkey Cluster with TLS and ACL
 

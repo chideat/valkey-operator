@@ -239,6 +239,11 @@ func (v *ValkeyCustomValidator) ValidateCreate(ctx context.Context, inst *rdsv1a
 		if err := validation.ValidateCustomConfigs(inst.Spec.Version, inst.Spec.CustomConfigs, "", nil); err != nil {
 			return warns, err
 		}
+		if configs, ok := sentinelCustomConfigs(inst); ok {
+			if err := validation.ValidateSentinelCustomConfigs(inst.Spec.Version, configs, "", nil); err != nil {
+				return warns, err
+			}
+		}
 	}
 
 	switch inst.Spec.Arch {
@@ -412,16 +417,32 @@ func (v *ValkeyCustomValidator) ValidateUpdate(ctx context.Context, oldInst, new
 			oldVersion, newInst.Spec.Version)
 	}
 
-	var oldConfigs map[string]string
+	var oldConfigs, oldSentinelConfigs map[string]string
 	if oldInst != nil {
 		oldConfigs = oldInst.Spec.CustomConfigs
+		oldSentinelConfigs, _ = sentinelCustomConfigs(oldInst)
 	}
 	if err := validation.ValidateCustomConfigs(newInst.Spec.Version, newInst.Spec.CustomConfigs, oldVersion, oldConfigs); err != nil {
 		return warns, err
 	}
+	if configs, ok := sentinelCustomConfigs(newInst); ok {
+		if err := validation.ValidateSentinelCustomConfigs(newInst.Spec.Version, configs, oldVersion, oldSentinelConfigs); err != nil {
+			return warns, err
+		}
+	}
 
 	ctx = context.WithValue(ctx, actionKey, "update")
 	return v.ValidateCreate(ctx, newInst)
+}
+
+// sentinelCustomConfigs returns the custom configs of the sentinel nodes the operator runs
+// for inst, and false when it runs none: the architecture is not failover, or
+// spec.sentinel.sentinelReference points to sentinel nodes run elsewhere.
+func sentinelCustomConfigs(inst *rdsv1alpha1.Valkey) (map[string]string, bool) {
+	if inst.Spec.Arch != core.ValkeyFailover || inst.Spec.Sentinel == nil || inst.Spec.Sentinel.SentinelReference != nil {
+		return nil, false
+	}
+	return inst.Spec.Sentinel.CustomConfigs, true
 }
 
 // ValidateDelete implements admission.Validator so a webhook will be registered for the type inst.
