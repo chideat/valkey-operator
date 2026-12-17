@@ -619,6 +619,31 @@ func validateACLPasswordRules(passwords []string) error {
 	return nil
 }
 
+// aclSetUserCommand returns the one ACL SETUSER command that replaces the user with the given
+// passwords and rules and enables it. Valkey checks every rule of an ACL SETUSER before it
+// changes the user, so a rule the node refuses leaves the user as it was; and it compares
+// the old and the new channel permissions once, so rules that keep a channel do not
+// disconnect its subscribers. A sequence of ACL SETUSER commands, the first one reset,
+// did both: it left a user that a refused rule stopped half way enabled with its password
+// and no permission, and its reset dropped the channels and disconnected every subscriber,
+// on each re-apply.
+//
+// passwords are ACL password rules, ">plaintext" or "#sha256" (see user.Password.ACLRule);
+// without any the user gets nopass.
+func aclSetUserCommand(username string, passwords []string, rules string) []any {
+	cmd := []any{"ACL", "SETUSER", username, "reset"}
+	for _, password := range passwords {
+		cmd = append(cmd, password)
+	}
+	if len(passwords) == 0 {
+		cmd = append(cmd, "nopass")
+	}
+	for _, rule := range strings.Fields(rules) {
+		cmd = append(cmd, rule)
+	}
+	return append(cmd, "on")
+}
+
 func (n *ValkeyNode) SetACLUser(ctx context.Context, username string, passwords []string, rules string) (any, error) {
 	if n == nil {
 		return nil, nil
@@ -638,24 +663,7 @@ func (n *ValkeyNode) SetACLUser(ctx context.Context, username string, passwords 
 		return nil, fmt.Errorf("user not operator")
 	}
 
-	cmds := [][]any{{"ACL", "SETUSER", username, "reset"}}
-	// passwords are ACL password rules, ">plaintext" or "#sha256", see user.Password.ACLRule
-	for _, password := range passwords {
-		cmds = append(cmds, []any{"ACL", "SETUSER", username, password})
-	}
-	if len(passwords) == 0 {
-		cmds = append(cmds, []any{"ACL", "SETUSER", username, "nopass"})
-	}
-
-	rule_slice := []string{"ACL", "SETUSER", username}
-	rule_slice = append(rule_slice, strings.Split(rules, " ")...)
-	interfaceSlice := make([]any, len(rule_slice))
-	for i, v := range rule_slice {
-		interfaceSlice[i] = v
-	}
-	cmds = append(cmds, interfaceSlice)
-	cmds = append(cmds, []any{"ACL", "SETUSER", username, "on"})
-	cmds = append(cmds, []any{"ACL", "LIST"})
+	cmds := [][]any{aclSetUserCommand(username, passwords, rules), {"ACL", "LIST"}}
 	cmd_list := []string{}
 	args_list := [][]any{}
 	for _, cmd := range cmds {
