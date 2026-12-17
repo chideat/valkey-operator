@@ -190,11 +190,17 @@ func (g *RuleEngine) isPasswordChanged(ctx context.Context, inst types.FailoverI
 }
 
 func (g *RuleEngine) isConfigChanged(ctx context.Context, inst types.FailoverInstance, logger logr.Logger) *actor.ActorResult {
-	// check if all pod fullfilled
+	// While the pods roll to another version the config is not compared: what is rendered
+	// depends on the version, and nodes still on the old one may refuse it. The roll is the
+	// StatefulSet's own, and Inspect goes on to the node checks, so a primary that restarts
+	// during it is replaced by a replica (CommandHealMonitor) as in any other roll. Returning
+	// CommandEnsureResource here skipped them: a replica instance has no sentinel to promote
+	// one, so its primary came back empty and the StatefulSet then restarted the replica that
+	// still had the data.
 	for _, node := range inst.Nodes() {
 		if node.CurrentVersion() != inst.Version() {
 			logger.V(3).Info("node version not match", "node", node.GetName(), "version", node.CurrentVersion(), "expect", inst.Version())
-			return actor.NewResult(CommandEnsureResource)
+			return nil
 		}
 	}
 
