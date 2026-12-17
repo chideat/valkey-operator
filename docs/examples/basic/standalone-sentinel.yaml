@@ -23,13 +23,10 @@ spec:
     # Optional: Set password for default user
     defaultPasswordSecret: sentinel-password
   
-  # Sentinel-specific configuration
+  # Directives of the sentinel config file. The timeouts of a monitored instance
+  # (down-after-milliseconds, failover-timeout, parallel-syncs) are not set here but in
+  # spec.sentinel.monitorConfig of the Valkey resource these sentinels monitor.
   customConfigs:
-    # Sentinel timeouts and intervals
-    sentinel-down-after-milliseconds: "30000"   # 30s to mark master as down
-    sentinel-failover-timeout: "180000"         # 3min failover timeout
-    sentinel-parallel-syncs: "1"                # Sync 1 replica at a time
-    
     # Network configuration
     tcp-keepalive: "300"
     
