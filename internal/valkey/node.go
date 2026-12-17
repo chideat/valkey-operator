@@ -19,6 +19,7 @@ package node
 import (
 	"context"
 	"crypto/tls"
+	stderrors "errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -576,7 +577,10 @@ func (n *ValkeyNode) ConfigedMasterPort() string {
 }
 
 // Setup only return the last command error
-func (n *ValkeyNode) Setup(ctx context.Context, margs ...[]any) (err error) {
+// Setup runs the commands on the node one after another. It runs every command, also after
+// one fails, and returns the errors of all that failed, each with its command name; the
+// arguments are left out, as some carry a password.
+func (n *ValkeyNode) Setup(ctx context.Context, margs ...[]any) error {
 	if n == nil {
 		return nil
 	}
@@ -587,6 +591,7 @@ func (n *ValkeyNode) Setup(ctx context.Context, margs ...[]any) (err error) {
 	}
 	defer vkcli.Close()
 
+	var errs []error
 	// TODO: change this to pipeline
 	for _, args := range margs {
 		if len(args) == 0 {
@@ -601,13 +606,13 @@ func (n *ValkeyNode) Setup(ctx context.Context, margs ...[]any) (err error) {
 			ctx, cancel := context.WithTimeout(ctx, time.Second*10)
 			defer cancel()
 
-			if _, err = vkcli.Do(ctx, cmd, args[1:]...); err != nil {
-				// ignore forget nodes error
+			if _, err := vkcli.Do(ctx, cmd, args[1:]...); err != nil {
 				n.logger.Error(err, "set config failed", "target", n.GetName(), "address", n.DefaultInternalIP().String(), "port", n.InternalPort(), "cmd", cmd)
+				errs = append(errs, fmt.Errorf("%s: %w", cmd, err))
 			}
 		}()
 	}
-	return
+	return stderrors.Join(errs...)
 }
 
 func validateACLPasswordRules(passwords []string) error {

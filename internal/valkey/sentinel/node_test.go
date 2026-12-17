@@ -17,13 +17,124 @@ limitations under the License.
 package sentinel
 
 import (
+	"context"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/chideat/valkey-operator/internal/builder/sentinelbuilder"
+	"github.com/chideat/valkey-operator/pkg/types/user"
 	vkcli "github.com/chideat/valkey-operator/pkg/valkey"
 	"github.com/chideat/valkey-operator/pkg/version"
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
+
+// newServedSentinelNode returns a sentinel node whose container is ready and that reaches
+// the server s with password pw.
+func newServedSentinelNode(t *testing.T, s *miniredis.Miniredis, pw string) *ValkeySentinelNode {
+	t.Helper()
+	port, err := strconv.Atoi(s.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, err := user.NewPassword(&corev1.Secret{Data: map[string][]byte{user.PasswordSecretKey: []byte(pw)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &ValkeySentinelNode{
+		Pod: corev1.Pod{
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Name:  sentinelbuilder.SentinelContainerName,
+				Ports: []corev1.ContainerPort{{Name: sentinelbuilder.SentinelContainerPortName, ContainerPort: int32(port)}},
+			}}},
+			Status: corev1.PodStatus{
+				PodIPs: []corev1.PodIP{{IP: s.Host()}},
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:    sentinelbuilder.SentinelContainerName,
+					Started: ptr.To(true),
+					State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{
+						StartedAt: metav1.NewTime(time.Now().Add(-time.Minute)),
+					}},
+				}},
+			},
+		},
+		localUser: &user.User{Password: password},
+		logger:    logr.Discard(),
+	}
+}
+
+// Setup runs every command it is given and must return the error of each that failed,
+// matching ValkeyNode.Setup, without echoing command arguments that may carry a password.
+func TestValkeySentinelNode_Setup(t *testing.T) {
+	tests := []struct {
+		name      string
+		cmds      [][]any
+		wantErr   []string
+		forbidErr []string
+		wantSet   []string
+	}{
+		{
+			name:    "every command succeeds",
+			cmds:    [][]any{{"SET", "a", "1"}, {"SET", "b", "2"}},
+			wantSet: []string{"a", "b"},
+		},
+		{
+			name:    "a failed command before an accepted one",
+			cmds:    [][]any{{"SET", "a", "1"}, {"NOSUCHCMD"}, {"SET", "b", "2"}},
+			wantErr: []string{"NOSUCHCMD"},
+			wantSet: []string{"a", "b"},
+		},
+		{
+			name:    "the last command fails",
+			cmds:    [][]any{{"SET", "a", "1"}, {"NOSUCHCMD"}},
+			wantErr: []string{"NOSUCHCMD"},
+			wantSet: []string{"a"},
+		},
+		{
+			name:      "every failure is returned without command arguments",
+			cmds:      [][]any{{"SET", "secret-pass"}, {"SET", "a", "1"}, {"OTHERCMD"}},
+			wantErr:   []string{"SET", "OTHERCMD"},
+			forbidErr: []string{"secret-pass"},
+			wantSet:   []string{"a"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := miniredis.RunT(t)
+			s.RequireAuth("pw")
+			n := newServedSentinelNode(t, s, "pw")
+
+			err := n.Setup(context.Background(), tt.cmds...)
+			if len(tt.wantErr) == 0 && err != nil {
+				t.Fatalf("Setup() error = %v, want none", err)
+			}
+			if len(tt.wantErr) > 0 && err == nil {
+				t.Fatalf("Setup() error = nil, want one naming %v", tt.wantErr)
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Setup() error = %q, want it to name %s", err, want)
+				}
+			}
+			for _, forbid := range tt.forbidErr {
+				if strings.Contains(err.Error(), forbid) {
+					t.Errorf("Setup() error = %q, must not include %q", err, forbid)
+				}
+			}
+			// a failure does not stop the commands after it
+			for _, key := range tt.wantSet {
+				if !s.Exists(key) {
+					t.Errorf("key %s was not set", key)
+				}
+			}
+		})
+	}
+}
 
 // A sentinel node's INFO is loaded only once its container is ready. Until then, a node
 // whose image tag tells no version has an unknown version, not a nil dereference:
