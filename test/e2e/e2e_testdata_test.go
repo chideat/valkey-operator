@@ -287,7 +287,8 @@ func newValkeyClient(ctx context.Context, inst *rdsv1alpha1.Valkey, username, pa
 			addrs = []string{net.JoinHostPort(inst.Status.Nodes[0].IP, inst.Status.Nodes[0].Port)}
 		}
 	}
-	GinkgoWriter.Printf("valkey instance %s address: %v, username: %s, password: %s", inst.GetName(), addrs, username, password)
+	// the password stays out of the log: the logs of CI runs are public
+	GinkgoWriter.Printf("valkey instance %s address: %v, username: %s\n", inst.GetName(), addrs, username)
 
 	options := valkey.ClientOption{
 		Username:     username,
