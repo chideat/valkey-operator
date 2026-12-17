@@ -125,15 +125,15 @@ func (c *ValkeyCluster) LoadUsers(ctx context.Context) {
 	c.userInsts = []*v1alpha1.User{oldOpUser, oldDefultUser}
 }
 
-// ctx
+// Restart rolls the pods of every shard. A shard whose StatefulSet is gone is skipped.
 func (c *ValkeyCluster) Restart(ctx context.Context, annotationKeyVal ...string) error {
 	if c == nil {
 		return nil
 	}
 	for _, shard := range c.shards {
-		if err := shard.Restart(ctx); errors.IsNotFound(err) {
+		if err := shard.Restart(ctx, annotationKeyVal...); errors.IsNotFound(err) {
 			continue
-		} else {
+		} else if err != nil {
 			return err
 		}
 	}
