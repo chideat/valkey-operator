@@ -117,16 +117,23 @@ jobs:
 
     # Every node gets every image the suite deploys, so no spec waits on a
     # registry pull: the first instance of a spec has 10 minutes to get ready.
+    # Not with kind load docker-image: it imports with --all-platforms, and a
+    # multi-arch image pulled for the runner's platform alone fails that with
+    # "content digest ... not found". Each node imports that one platform.
     - name: Load images into kind cluster
       env:
         VERSIONS: ${{ join(fromJSON(needs.versions.outputs.versions), ' ') }}
       run: |
+        set -o pipefail
         values=$(helm show values charts/valkey-operator)
         exporter="$(echo "$values" | yq '.operatorConfig.defaultExporterImageName'):$(echo "$values" | yq '.operatorConfig.defaultExporterVersion')"
         pulled="$exporter"
         for v in $VERSIONS; do pulled="$pulled valkey/valkey:$v"; done
-        for image in $pulled; do docker pull -q "$image"; done
-        kind load docker-image --name "$KIND_CLUSTER" "$OPERATOR_IMAGE" "$E2E_IMAGE" $pulled
+        for image in $pulled; do docker pull -q --platform linux/amd64 "$image"; done
+        for node in $(kind get nodes --name "$KIND_CLUSTER"); do
+          docker save --platform linux/amd64 "$OPERATOR_IMAGE" "$E2E_IMAGE" $pulled \
+            | docker exec -i "$node" ctr --namespace=k8s.io images import --platform linux/amd64 --snapshotter=overlayfs -
+        done
 
     - name: Install cert-manager
       run: |
