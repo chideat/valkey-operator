@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/chideat/valkey-operator/api/core"
@@ -89,6 +90,26 @@ func (a *actorUpdateConfigMap) Do(ctx context.Context, val types.Instance) *acto
 
 	added, changed, deleted := oldConf.Diff(newConf)
 	maps.Copy(changed, added)
+	// a config removed from the file keeps its value on the running nodes until they restart,
+	// so it gets its default now, or the nodes restart
+	resets, restart := builder.ResetRemovedValkeyConfigs(st.SafeVersion(), deleted, newConf)
+	for key := range changed {
+		if builder.ValkeyConfigRestartPolicy[key] == builder.RequireRestart {
+			restart = true
+		}
+	}
+	setup := func(margs [][]any) error {
+		for _, node := range st.Nodes() {
+			if node.ContainerStatus() == nil || !node.ContainerStatus().Ready ||
+				node.IsTerminating() {
+				continue
+			}
+			if err := node.Setup(ctx, margs...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 
 	if len(deleted)+len(changed) > 0 {
 		conf := newCm.DeepCopy()
@@ -105,44 +126,33 @@ func (a *actorUpdateConfigMap) Do(ctx context.Context, val types.Instance) *acto
 		}
 	}
 
-	if len(changed) > 0 {
-		foundRestartApplyConfig := false
-		for key := range changed {
-			if policy := builder.ValkeyConfigRestartPolicy[key]; policy == builder.RequireRestart {
-				foundRestartApplyConfig = true
-				break
-			}
+	// one Setup per reset, as Setup may report only the error of its last command
+	for _, key := range slices.Sorted(maps.Keys(resets)) {
+		if restart {
+			break
 		}
-		if foundRestartApplyConfig {
-			err := st.Restart(ctx)
-			if err != nil {
-				logger.Error(err, "restart redis failed")
-				return actor.NewResultWithError(ops.CommandRequeue, err)
-			}
-		} else {
-			var margs [][]any
-			for key, vals := range changed {
-				logger.V(2).Info("hot config ", "key", key, "value", vals.String())
-				margs = append(margs, []any{"config", "set", key, vals.String()})
-			}
-			var (
-				isUpdateFailed = false
-				err            error
-			)
-			for _, node := range st.Nodes() {
-				if node.ContainerStatus() == nil || !node.ContainerStatus().Ready ||
-					node.IsTerminating() {
-					continue
-				}
-				if err = node.Setup(ctx, margs...); err != nil {
-					isUpdateFailed = true
-					break
-				}
-			}
+		logger.V(2).Info("reset removed config", "key", key, "value", resets[key])
+		if err := setup([][]any{{"config", "set", key, resets[key]}}); err != nil {
+			// the defaults come from a table, not from the user, so a node that refuses one
+			// is restarted instead: the restart leaves it the value its config file gives it
+			logger.Error(err, "reset removed config failed, restart instead", "key", key)
+			restart = true
+		}
+	}
 
-			if isUpdateFailed {
-				return actor.NewResultWithError(ops.CommandRequeue, err)
-			}
+	if restart {
+		if err := st.Restart(ctx); err != nil {
+			logger.Error(err, "restart redis failed")
+			return actor.NewResultWithError(ops.CommandRequeue, err)
+		}
+	} else if len(changed) > 0 {
+		var margs [][]any
+		for key, vals := range changed {
+			logger.V(2).Info("hot config ", "key", key, "value", vals.String())
+			margs = append(margs, []any{"config", "set", key, vals.String()})
+		}
+		if err := setup(margs); err != nil {
+			return actor.NewResultWithError(ops.CommandRequeue, err)
 		}
 	}
 
