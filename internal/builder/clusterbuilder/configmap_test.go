@@ -539,3 +539,17 @@ func TestBuildValkeyConfigsDropsForbiddenCustomConfigs(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Contains(t, allowed, "maxmemory-policy noeviction")
 }
+
+// The cluster nodes start with --aclfile, and Valkey refuses to start when the config file
+// defines users or roles as well, so a "user" or "role" custom config crash-looped every pod.
+func TestBuildValkeyConfigsDropsACLCustomConfigs(t *testing.T) {
+	rendered, err := testBuildValkeyConfigs(t, "test-cluster", "default",
+		map[string]string{"user": "bob on nopass ~* +@all", "Role": "readers +get ~*", "maxmemory-policy": "noeviction"},
+		corev1.ResourceRequirements{}, version.ValkeyVersion("9.2"))
+	assert.NoError(t, err)
+	for _, line := range strings.Split(rendered, "\n") {
+		name, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		assert.NotContains(t, []string{"user", "role"}, name, "rendered %q into the cluster ConfigMap", line)
+	}
+	assert.Contains(t, rendered, "maxmemory-policy noeviction")
+}
