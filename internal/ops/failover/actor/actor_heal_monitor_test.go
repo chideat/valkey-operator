@@ -20,7 +20,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/chideat/valkey-operator/api/core"
 	ops "github.com/chideat/valkey-operator/internal/ops/failover"
+	"github.com/chideat/valkey-operator/internal/testutil"
 	"github.com/chideat/valkey-operator/internal/valkey/failover/monitor"
 	"github.com/chideat/valkey-operator/pkg/types"
 	vkcli "github.com/chideat/valkey-operator/pkg/valkey"
@@ -87,6 +89,43 @@ func TestHealMonitorEnsuresResourcesWhenNoCandidate(t *testing.T) {
 			res := a.Do(context.Background(), inst)
 			if got := res.NextCommand(); got != ops.CommandEnsureResource {
 				t.Fatalf("Do() command = %v, want CommandEnsureResource", got)
+			}
+		})
+	}
+}
+
+// The picker's comparators returned 1 for "greater or equal", which sorts ascending: it
+// chose the node with the least data, and with no data the shortest uptime, the opposite
+// of what it is meant to prefer.
+func TestCandidatePickerPrefersMostDataThenLongestUptime(t *testing.T) {
+	node := func(name string, role core.NodeRole, dbsize, uptime int64) *testutil.FakeValkeyNode {
+		return testutil.NewFakeValkeyNode(name, "10.0.0.1", 6379, role).
+			WithInfo(vkcli.NodeInfo{Dbsize: dbsize, UptimeInSeconds: uptime})
+	}
+	tests := []struct {
+		name  string
+		nodes []types.ValkeyNode
+		want  string
+	}{
+		{name: "the primary with the most data",
+			nodes: []types.ValkeyNode{node("small", core.NodeRoleMaster, 10, 900), node("large", core.NodeRoleMaster, 1000, 5)},
+			want:  "large"},
+		{name: "the replica with the most data when no primary has any",
+			nodes: []types.ValkeyNode{node("small", core.NodeRoleReplica, 10, 900), node("empty", core.NodeRoleMaster, 0, 900), node("large", core.NodeRoleReplica, 1000, 5)},
+			want:  "large"},
+		{name: "the longest uptime when no node has data",
+			nodes: []types.ValkeyNode{node("young", core.NodeRoleMaster, 0, 5), node("old", core.NodeRoleReplica, 0, 900)},
+			want:  "old"},
+	}
+	a := &actorHealMaster{logger: logr.Discard()}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name := "<nil>"
+			if got := a.candidatePicker(context.Background(), tt.nodes); got != nil {
+				name = got.GetName()
+			}
+			if name != tt.want {
+				t.Errorf("candidatePicker() = %s, want %s", name, tt.want)
 			}
 		})
 	}
