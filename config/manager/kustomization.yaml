@@ -8,7 +8,7 @@ images:
   newTag: v2.0.0
 commonAnnotations:
   defaultExporterImageName: oliver006/redis_exporter
-  defaultExporterVersion: v1.67.0-alpine
+  defaultExporterVersion: v1.99.0-alpine
   defaultRegistry: ""
   operatorImageName: chideat/valkey-operator
   operatorVersion: latest

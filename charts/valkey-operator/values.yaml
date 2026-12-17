@@ -145,7 +145,7 @@ operatorConfig:
   ## @param operatorConfig.defaultExporterImageName Default exporter image name
   defaultExporterImageName: "oliver006/redis_exporter"
   ## @param operatorConfig.defaultExporterVersion Default exporter image version
-  defaultExporterVersion: "v1.67.0-alpine"
+  defaultExporterVersion: "v1.99.0-alpine"
 
 ## @section RBAC parameters
 rbac:

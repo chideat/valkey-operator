@@ -476,7 +476,7 @@ func TestGetValkeyExporterImage(t *testing.T) {
 			version:        "",
 			registry:       "",
 			annotations:    nil,
-			expectedResult: "oliver006/redis_exporter:v1.67.0-alpine",
+			expectedResult: "oliver006/redis_exporter:v1.99.0-alpine",
 		},
 		{
 			name:      "image from annotation",
@@ -502,7 +502,7 @@ func TestGetValkeyExporterImage(t *testing.T) {
 			version:        "",
 			registry:       "registry.example.com",
 			annotations:    nil,
-			expectedResult: "registry.example.com/oliver006/redis_exporter:v1.67.0-alpine",
+			expectedResult: "registry.example.com/oliver006/redis_exporter:v1.99.0-alpine",
 		},
 		{
 			name:           "custom all settings",

@@ -7,7 +7,7 @@ VERSION ?= $(shell cat version)
 NAMESPACE ?= chideat
 
 REDIS_EXPORTER_IMAGE_NAME ?= "oliver006/redis_exporter"
-REDIS_EXPORTER_IMAGE_VERSION ?= "v1.67.0-alpine"
+REDIS_EXPORTER_IMAGE_VERSION ?= "v1.99.0-alpine"
 VALKEY_IMAGE_NAME ?= "valkey/valkey"
 VALKEY_VERSION_MAP ?= {}
 
