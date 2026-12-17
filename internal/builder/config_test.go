@@ -34,6 +34,12 @@ func TestIsForbiddenValkeyConfig(t *testing.T) {
 		{"primaryuser", true},
 		{"tls-key-file-pass", true},
 		{"tls-client-key-file-pass", true},
+		// Valkey 9.2's second certificate: no file is mounted for it, and its key password
+		// would be plaintext in the ConfigMap
+		{"tls-alt-cert-file", true},
+		{"tls-alt-key-file", true},
+		{"tls-alt-key-file-pass", true},
+		{"TLS-Alt-Key-File-Pass", true},
 		{"aclfile", true},
 
 		// Valkey matches directive names case-insensitively, so a differently-cased key
@@ -47,6 +53,7 @@ func TestIsForbiddenValkeyConfig(t *testing.T) {
 		{"maxmemory", false},
 		{"maxmemory-policy", false},
 		{"tcp-backlog", false},
+		{"forkless-infrastructure-enabled", false},
 		{"", false},
 	}
 
@@ -54,6 +61,33 @@ func TestIsForbiddenValkeyConfig(t *testing.T) {
 		t.Run(tt.key, func(t *testing.T) {
 			if got := IsForbiddenValkeyConfig(tt.key); got != tt.want {
 				t.Errorf("IsForbiddenValkeyConfig(%q) = %v, want %v", tt.key, got, tt.want)
+			}
+		})
+	}
+}
+
+// A config Valkey reads only at startup refuses CONFIG SET, so a change to it must roll
+// the pods; applied live, the update fails and is retried forever.
+func TestValkeyConfigRestartPolicy(t *testing.T) {
+	tests := []struct {
+		key  string
+		want ValkeyConfigSettingRule
+	}{
+		{"databases", RequireRestart},
+		{"io-threads", RequireRestart},
+		// immutable from Valkey 9.2
+		{"forkless-infrastructure-enabled", RequireRestart},
+		// modifiable at runtime in Valkey 9.2
+		{"forkless-policy", ""},
+		{"repl-compression", ""},
+		{"hotkeys-top-k", ""},
+		{"maxmemory", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			if got := ValkeyConfigRestartPolicy[tt.key]; got != tt.want {
+				t.Errorf("ValkeyConfigRestartPolicy[%q] = %q, want %q", tt.key, got, tt.want)
 			}
 		})
 	}

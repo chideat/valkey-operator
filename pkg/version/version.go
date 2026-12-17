@@ -36,6 +36,9 @@ var (
 	// MinACLDatabaseVersion is the first version with the ACL database rules
 	// db=, alldbs and resetdbs
 	MinACLDatabaseVersion = ValkeyVersion("9.1")
+	// MinACLPathHashVersion is the first version with the ACL category pathhash, the
+	// category of the PH* commands of the Path Hash type
+	MinACLPathHashVersion = ValkeyVersion("9.2")
 )
 
 type ValkeyVersion string
@@ -45,7 +48,7 @@ const (
 
 	// DefaultValKeyVersion is the version of an image tagged latest: the newest
 	// version the operator supports
-	DefaultValKeyVersion = ValkeyVersion("9.1")
+	DefaultValKeyVersion = ValkeyVersion("9.2")
 )
 
 func (v ValkeyVersion) String() string {

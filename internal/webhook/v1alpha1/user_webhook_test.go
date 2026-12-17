@@ -767,7 +767,7 @@ var _ = Describe("User Webhook", func() {
 			warns, err := validator.ValidateCreate(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warns).To(HaveLen(1))
-			Expect(warns[0]).To(ContainSubstring("database rules need Valkey 9.1 or later"))
+			Expect(warns[0]).To(ContainSubstring("these ACL rules need Valkey 9.1 or later"))
 		})
 
 		It("Should not check the version without database rules", func() {
@@ -796,6 +796,59 @@ var _ = Describe("User Webhook", func() {
 			obj.Spec.AclRules = "+@all ~* &* alldbs"
 			_, err := validator.ValidateCreate(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
+		})
+	})
+
+	// Valkey 9.2 adds the category of the Path Hash commands; an older Valkey refuses an
+	// unknown category in ACL SETUSER and in an ACL file.
+	Context("When the ACL rules use the pathhash category", func() {
+		createInstanceWithImage := func(obj client.Object) {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
+			})
+		}
+
+		It("Should reject the pathhash category for a Failover older than 9.2", func() {
+			failover := createFailover("test-failover-91-pathhash", true)
+			failover.Spec.Image = "valkey/valkey:9.1"
+			createInstanceWithImage(failover)
+
+			obj.Spec.InstanceName = "test-failover-91-pathhash"
+			for _, rules := range []string{"+@all -@dangerous -@pathhash ~* &*", "+@read +@pathhash ~*"} {
+				obj.Spec.AclRules = rules
+				_, err := validator.ValidateCreate(ctx, obj)
+				Expect(err).To(HaveOccurred(), rules)
+				Expect(err.Error()).To(ContainSubstring("need Valkey 9.2 or later, the instance runs 9.1"), rules)
+			}
+		})
+
+		It("Should accept the pathhash category for a Cluster on 9.2", func() {
+			cluster := createCluster("test-cluster-92", true)
+			cluster.Spec.Image = "valkey/valkey:9.2"
+			createInstanceWithImage(cluster)
+
+			obj.Spec.Arch = core.ValkeyCluster
+			obj.Spec.InstanceName = "test-cluster-92"
+			obj.Spec.AclRules = "+@all -@dangerous -@pathhash ~* &*"
+
+			warns, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warns).To(BeEmpty())
+		})
+
+		It("Should warn with the version the rules need when the image tells none", func() {
+			failover := createFailover("test-failover-digest-pathhash", true)
+			failover.Spec.Image = "valkey/valkey@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+			createInstanceWithImage(failover)
+
+			obj.Spec.InstanceName = "test-failover-digest-pathhash"
+			obj.Spec.AclRules = "+@all -@dangerous -@pathhash ~* &* db=1"
+
+			warns, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warns).To(HaveLen(1))
+			Expect(warns[0]).To(ContainSubstring("these ACL rules need Valkey 9.2 or later"))
 		})
 	})
 

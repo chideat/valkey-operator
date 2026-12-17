@@ -229,7 +229,8 @@ func (f *fakeVersioned) SafeVersion() version.ValkeyVersion {
 }
 
 // Both the cluster and the failover branch of Do apply what userACLRules returns. It must
-// refuse database rules unless every node runs 9.1 or later, and it must return the
+// refuse database rules unless every node runs 9.1 or later, and the pathhash category
+// unless every node runs 9.2 or later, and it must return the
 // normalised text for a failover too, never the spec as written: a token the parser
 // accepts but leaves out, such as alldbs, would otherwise reach a node that refuses it.
 func TestUserACLRules(t *testing.T) {
@@ -286,6 +287,21 @@ func TestUserACLRules(t *testing.T) {
 			name:  "malformed database rule",
 			rules: "+@all ~* db=a", arch: core.ValkeyFailover, version: "9.1",
 			wantErr: "invalid rule db=a", wantReads: 0,
+		},
+		{
+			name:  "the pathhash category on 9.2",
+			rules: "+@all -@pathhash ~*", arch: core.ValkeyFailover, version: "9.2",
+			want: "+@all -@pathhash ~*", wantReads: 1,
+		},
+		{
+			name:  "the pathhash category older than 9.2",
+			rules: "+@read +@pathhash ~*", arch: core.ValkeyCluster, version: "9.1",
+			wantErr: "need Valkey 9.2 or later, the instance runs 9.1", wantReads: 1,
+		},
+		{
+			name:  "the pathhash category, unknown version",
+			rules: "+@all -@pathhash ~*", arch: core.ValkeyFailover, version: version.ValkeyVersionUnknown,
+			wantErr: "the Valkey version is unknown", wantReads: 1,
 		},
 	}
 	for _, tt := range tests {

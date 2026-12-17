@@ -136,6 +136,17 @@ func TestNewRule(t *testing.T) {
 			raw:     "+@test",
 			wantErr: true,
 		},
+		{
+			// the category of the Path Hash commands, from Valkey 9.2
+			name: "deny pathhash",
+			raw:  "allkeys +@all -@pathhash",
+			want: "+@all -@pathhash ~*",
+		},
+		{
+			name: "allow pathhash",
+			raw:  "allkeys -@all +@read +@pathhash",
+			want: "-@all +@read +@pathhash ~*",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -496,19 +507,31 @@ func TestRule_CheckVersion(t *testing.T) {
 		name    string
 		raw     string
 		version version.ValkeyVersion
-		wantErr bool
+		wantErr string
 	}{
 		{name: "no database rule, unknown version", raw: "+@all ~*", version: version.ValkeyVersionUnknown},
 		{name: "no database rule, 8.0", raw: "+@all ~*", version: "8.0"},
 		{name: "alldbs, 8.0", raw: "+@all ~* alldbs", version: "8.0"},
-		{name: "db=, unknown version", raw: "+@all ~* db=1", version: version.ValkeyVersionUnknown, wantErr: true},
-		{name: "db=, 8.1", raw: "+@all ~* db=1", version: "8.1", wantErr: true},
-		{name: "db=, 9.0", raw: "+@all ~* db=1", version: "9.0", wantErr: true},
+		{name: "db=, unknown version", raw: "+@all ~* db=1", version: version.ValkeyVersionUnknown, wantErr: "need Valkey 9.1 or later, and the Valkey version is unknown"},
+		{name: "db=, 8.1", raw: "+@all ~* db=1", version: "8.1", wantErr: "need Valkey 9.1 or later, the instance runs 8.1"},
+		{name: "db=, 9.0", raw: "+@all ~* db=1", version: "9.0", wantErr: "need Valkey 9.1 or later, the instance runs 9.0"},
 		{name: "db=, 9.1", raw: "+@all ~* db=1", version: "9.1"},
 		{name: "db=, 9.2", raw: "+@all ~* db=1", version: "9.2"},
 		{name: "db=, 10.0", raw: "+@all ~* db=1", version: "10.0"},
-		{name: "resetdbs, 9.0", raw: "+@all ~* resetdbs", version: "9.0", wantErr: true},
+		{name: "resetdbs, 9.0", raw: "+@all ~* resetdbs", version: "9.0", wantErr: "need Valkey 9.1 or later, the instance runs 9.0"},
 		{name: "resetdbs, 9.1", raw: "+@all ~* resetdbs", version: "9.1"},
+		{name: "-@pathhash, unknown version", raw: "+@all -@pathhash ~*", version: version.ValkeyVersionUnknown,
+			wantErr: "rules on the ACL category pathhash (+@pathhash, -@pathhash) need Valkey 9.2 or later, and the Valkey version is unknown"},
+		{name: "-@pathhash, 9.1", raw: "+@all -@pathhash ~*", version: "9.1",
+			wantErr: "rules on the ACL category pathhash (+@pathhash, -@pathhash) need Valkey 9.2 or later, the instance runs 9.1"},
+		{name: "+@pathhash, 9.1", raw: "+@read +@pathhash ~*", version: "9.1", wantErr: "need Valkey 9.2 or later, the instance runs 9.1"},
+		{name: "-@pathhash, 9.2", raw: "+@all -@pathhash ~*", version: "9.2"},
+		{name: "+@pathhash, 9.2", raw: "+@read +@pathhash ~*", version: "9.2"},
+		{name: "db= and -@pathhash, 9.1", raw: "+@all -@pathhash ~* db=1", version: "9.1",
+			wantErr: "rules on the ACL category pathhash (+@pathhash, -@pathhash) need Valkey 9.2 or later, the instance runs 9.1"},
+		{name: "db= and -@pathhash, 9.0: both are named", raw: "+@all -@pathhash ~* db=1", version: "9.0",
+			wantErr: "database rules (db=, resetdbs) need Valkey 9.1 or later, the instance runs 9.0; rules on the ACL category pathhash (+@pathhash, -@pathhash) need Valkey 9.2 or later, the instance runs 9.0"},
+		{name: "db= and -@pathhash, 9.2", raw: "+@all -@pathhash ~* db=1", version: "9.2"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -516,8 +539,42 @@ func TestRule_CheckVersion(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewRule() error = %v", err)
 			}
-			if err := rule.CheckVersion(tt.version); (err != nil) != tt.wantErr {
-				t.Errorf("Rule.CheckVersion(%q) error = %v, wantErr %v", tt.version, err, tt.wantErr)
+			err = rule.CheckVersion(tt.version)
+			if (err != nil) != (tt.wantErr != "") {
+				t.Fatalf("Rule.CheckVersion(%q) error = %v, want an error %v", tt.version, err, tt.wantErr != "")
+			}
+			if err != nil && !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Rule.CheckVersion(%q) error = %q, want it to contain %q", tt.version, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// MinVersion tells the webhook and the User controller whether to check the version of
+// the instance at all, and the highest version any part of the rule needs.
+func TestRule_MinVersion(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want version.ValkeyVersion
+	}{
+		{name: "no rule", raw: "", want: version.ValkeyVersionUnknown},
+		{name: "no versioned rule", raw: "+@all -@dangerous ~* &*", want: version.ValkeyVersionUnknown},
+		{name: "alldbs", raw: "+@all ~* alldbs", want: version.ValkeyVersionUnknown},
+		{name: "db=", raw: "+@all ~* db=1", want: "9.1"},
+		{name: "resetdbs", raw: "+@all ~* resetdbs", want: "9.1"},
+		{name: "-@pathhash", raw: "+@all -@pathhash ~*", want: "9.2"},
+		{name: "+@pathhash", raw: "+@read +@pathhash ~*", want: "9.2"},
+		{name: "db= and -@pathhash", raw: "+@all -@pathhash ~* db=1", want: "9.2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rule, err := NewRule(tt.raw)
+			if err != nil {
+				t.Fatalf("NewRule() error = %v", err)
+			}
+			if got := rule.MinVersion(); got != tt.want {
+				t.Errorf("Rule.MinVersion() = %q, want %q", got, tt.want)
 			}
 		})
 	}

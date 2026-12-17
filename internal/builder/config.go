@@ -98,6 +98,9 @@ var ValkeyConfigRestartPolicy = map[string]ValkeyConfigSettingRule{
 	"primaryuser":              Forbid,
 	"tls-key-file-pass":        Forbid,
 	"tls-client-key-file-pass": Forbid,
+	"tls-alt-cert-file":        Forbid, // Valkey 9.2 second certificate, no file mounted for it
+	"tls-alt-key-file":         Forbid,
+	"tls-alt-key-file-pass":    Forbid,
 	"slave-announce-ip":        Forbid,
 	"replica-announce-ip":      Forbid,
 	"slave-announce-port":      Forbid,
@@ -113,6 +116,8 @@ var ValkeyConfigRestartPolicy = map[string]ValkeyConfigSettingRule{
 	"io-threads":          RequireRestart,
 	"io-threads-do-reads": RequireRestart,
 	"loadmodule":          RequireRestart,
+	// Valkey 9.2 reads it only at startup and refuses CONFIG SET
+	"forkless-infrastructure-enabled": RequireRestart,
 }
 
 // IsForbiddenValkeyConfig reports whether a config directive may never be rendered into a

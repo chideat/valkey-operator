@@ -17,6 +17,7 @@ limitations under the License.
 package user
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -30,7 +31,7 @@ var (
 	allowedCategories = []string{
 		"keyspace", "read", "write", "set", "sortedset", "list", "hash", "string",
 		"bitmap", "hyperloglog", "geo", "stream", "pubsub", "admin", "fast", "slow",
-		"blocking", "dangerous", "connection", "transaction", "scripting", "all",
+		"blocking", "dangerous", "connection", "transaction", "scripting", "pathhash", "all",
 	}
 )
 
@@ -248,18 +249,55 @@ func (r *Rule) HasDatabaseRules() bool {
 	return r != nil && (r.NoDatabases || len(r.Databases) > 0)
 }
 
-// CheckVersion returns an error if the rule needs a newer Valkey than ver. An unknown
-// version fails a rule that needs one: a database rule is a security boundary and is
-// never applied, or dropped, on a guess.
-func (r *Rule) CheckVersion(ver version.ValkeyVersion) error {
-	if !r.HasDatabaseRules() {
+// versionGate is a part of a rule that a Valkey older than minVersion refuses, in ACL
+// SETUSER and in an ACL file alike.
+type versionGate struct {
+	what       string
+	minVersion version.ValkeyVersion
+}
+
+// versionGates returns the parts of the rule that an older Valkey refuses.
+func (r *Rule) versionGates() []versionGate {
+	if r == nil {
 		return nil
 	}
-	if ver == version.ValkeyVersionUnknown {
-		return fmt.Errorf("database rules (db=, resetdbs) need Valkey %s or later, and the Valkey version is unknown", version.MinACLDatabaseVersion)
+	var gates []versionGate
+	if r.HasDatabaseRules() {
+		gates = append(gates, versionGate{what: "database rules (db=, resetdbs)", minVersion: version.MinACLDatabaseVersion})
 	}
-	if !ver.IsAtLeast(version.MinACLDatabaseVersion) {
-		return fmt.Errorf("database rules (db=, resetdbs) need Valkey %s or later, the instance runs %s", version.MinACLDatabaseVersion, ver)
+	if slices.Contains(r.Categories, "pathhash") || slices.Contains(r.DisallowedCategories, "pathhash") {
+		gates = append(gates, versionGate{what: "rules on the ACL category pathhash (+@pathhash, -@pathhash)", minVersion: version.MinACLPathHashVersion})
+	}
+	return gates
+}
+
+// MinVersion returns the lowest Valkey version that accepts every part of the rule, or
+// ValkeyVersionUnknown when the rule has no part an older Valkey refuses, so that the
+// version of the instance needs no check.
+func (r *Rule) MinVersion() version.ValkeyVersion {
+	minVersion := version.ValkeyVersionUnknown
+	for _, gate := range r.versionGates() {
+		if gate.minVersion.Compare(minVersion) > 0 {
+			minVersion = gate.minVersion
+		}
+	}
+	return minVersion
+}
+
+// CheckVersion returns an error if the rule needs a newer Valkey than ver. An unknown
+// version fails a rule that needs one: a database rule is a security boundary, and a
+// category rule may deny commands, so neither is applied, or dropped, on a guess.
+func (r *Rule) CheckVersion(ver version.ValkeyVersion) error {
+	var errs []string
+	for _, gate := range r.versionGates() {
+		if ver == version.ValkeyVersionUnknown {
+			errs = append(errs, fmt.Sprintf("%s need Valkey %s or later, and the Valkey version is unknown", gate.what, gate.minVersion))
+		} else if !ver.IsAtLeast(gate.minVersion) {
+			errs = append(errs, fmt.Sprintf("%s need Valkey %s or later, the instance runs %s", gate.what, gate.minVersion, ver))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
 }
