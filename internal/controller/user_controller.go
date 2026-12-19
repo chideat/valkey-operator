@@ -29,20 +29,24 @@ import (
 	"github.com/chideat/valkey-operator/internal/builder"
 	"github.com/chideat/valkey-operator/internal/config"
 	"github.com/chideat/valkey-operator/internal/controller/user"
-	"github.com/chideat/valkey-operator/internal/util"
 	tuser "github.com/chideat/valkey-operator/pkg/types/user"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -191,6 +195,13 @@ func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, nil
 	}
 
+	// the User's kind for the secrets' owner references; objects read through the
+	// client don't always carry their TypeMeta
+	userGVK, err := apiutil.GVKForObject(&instance, r.Scheme)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// verify user password
 	for _, name := range instance.Spec.PasswordSecrets {
 		if name == "" {
@@ -237,12 +248,11 @@ func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		}
 		// NOTE: the finalizer is deliberately not added here. It is added only
 		// once the user exists on the instance, see below.
-		if secret.Labels[builder.InstanceNameLabelKey] != vkName ||
-			len(secret.GetOwnerReferences()) == 0 || secret.OwnerReferences[0].UID != instance.GetUID() {
-
+		ownerRefs, ownerChanged := userOwnerReferences(secret.GetOwnerReferences(), &instance, userGVK)
+		if secret.Labels[builder.InstanceNameLabelKey] != vkName || ownerChanged {
 			secret.Labels[builder.ManagedByLabelKey] = config.AppName
 			secret.Labels[builder.InstanceNameLabelKey] = vkName
-			secret.OwnerReferences = util.BuildOwnerReferences(&instance)
+			secret.OwnerReferences = ownerRefs
 			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 				return r.Update(ctx, secret)
 			}); err != nil {
@@ -344,11 +354,73 @@ func (r *UserReconciler) updateUser(ctx context.Context, inst *v1alpha1.User) er
 	})
 }
 
+// userOwnerReferences returns the owner references a password secret should have:
+// the existing ones, without references to other User objects (a User that was
+// recreated, or another User that listed the secret before), plus one to inst.
+// The User is the secret's controller only when nothing else controls it. A
+// secret made by another controller, such as a secret sync controller that keeps
+// it in step with an external secret store, keeps that controller, so it can
+// still update the secret when the password is rotated.
+func userOwnerReferences(refs []metav1.OwnerReference, inst *v1alpha1.User, gvk schema.GroupVersionKind) ([]metav1.OwnerReference, bool) {
+	userRef := metav1.OwnerReference{
+		APIVersion:         gvk.GroupVersion().String(),
+		Kind:               gvk.Kind,
+		Name:               inst.GetName(),
+		UID:                inst.GetUID(),
+		Controller:         ptr.To(true),
+		BlockOwnerDeletion: ptr.To(true),
+	}
+
+	var (
+		kept          []metav1.OwnerReference
+		hasController bool
+		found         bool
+	)
+	for _, ref := range refs {
+		if ref.Kind == userRef.Kind && ref.APIVersion == userRef.APIVersion {
+			if ref.UID == userRef.UID {
+				found = true
+				kept = append(kept, ref)
+			}
+			continue
+		}
+		if ref.Controller != nil && *ref.Controller {
+			hasController = true
+		}
+		kept = append(kept, ref)
+	}
+	if found {
+		return kept, len(kept) != len(refs)
+	}
+	if hasController {
+		userRef.Controller = ptr.To(false)
+	}
+	return append(kept, userRef), true
+}
+
+// usersForSecret maps a secret to the Users that list it in spec.passwordSecrets.
+// Users are found by name rather than through the secret's controller reference,
+// which a User only holds when nothing else controls the secret.
+func (r *UserReconciler) usersForSecret(ctx context.Context, obj client.Object) []reconcile.Request {
+	var users v1alpha1.UserList
+	if err := r.List(ctx, &users, client.InNamespace(obj.GetNamespace())); err != nil {
+		log.FromContext(ctx).Error(err, "list users for secret failed", "secret", obj.GetName())
+		return nil
+	}
+	var reqs []reconcile.Request
+	for _, u := range users.Items {
+		if slices.Contains(u.Spec.PasswordSecrets, obj.GetName()) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: u.Namespace, Name: u.Name}})
+		}
+	}
+	return reqs
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *UserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.User{}).
-		Owns(&corev1.Secret{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.usersForSecret)).
 		WithEventFilter(generationChangedFilter()).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 8}).
 		Complete(r)
