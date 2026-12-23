@@ -83,7 +83,24 @@ type User struct {
 	Name     string    `json:"name"`
 	Role     UserRole  `json:"role"`
 	Password *Password `json:"password,omitempty"`
-	Rules    []*Rule   `json:"rules,omitempty"`
+	// AdditionalPasswords holds the passwords a user has besides Password. Only the default
+	// user of the sentinel nodes has one, the password before the current one.
+	AdditionalPasswords []*Password `json:"additionalPasswords,omitempty"`
+	Rules               []*Rule     `json:"rules,omitempty"`
+}
+
+// AllPasswords returns Password followed by AdditionalPasswords, without nils.
+func (u *User) AllPasswords() []*Password {
+	if u == nil {
+		return nil
+	}
+	var ret []*Password
+	for _, p := range append([]*Password{u.Password}, u.AdditionalPasswords...) {
+		if p != nil {
+			ret = append(ret, p)
+		}
+	}
+	return ret
 }
 
 var (

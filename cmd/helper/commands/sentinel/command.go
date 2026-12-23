@@ -144,6 +144,11 @@ func NewCommand(ctx context.Context) *cli.Command {
 						Usage:   "Monitor operator secret name",
 						EnvVars: []string{"MONITOR_OPERATOR_SECRET_NAME"},
 					},
+					&cli.StringFlag{
+						Name:    "monitor-acl-config",
+						Usage:   "Monitor acl config map name",
+						EnvVars: []string{"MONITOR_ACL_CONFIGMAP_NAME"},
+					},
 					&cli.BoolFlag{
 						Name:  "healthy",
 						Usage: "Require the master is healthy",
@@ -250,6 +255,11 @@ func NewCommand(ctx context.Context) *cli.Command {
 						Name:    "monitor-operator-secret-name",
 						Usage:   "Monitor operator secret name",
 						EnvVars: []string{"MONITOR_OPERATOR_SECRET_NAME"},
+					},
+					&cli.StringFlag{
+						Name:    "monitor-acl-config",
+						Usage:   "Monitor acl config map name",
+						EnvVars: []string{"MONITOR_ACL_CONFIGMAP_NAME"},
 					},
 					&cli.StringSliceFlag{
 						Name:  "escape",
