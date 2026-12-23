@@ -118,12 +118,7 @@ func NewSentinelMonitor(ctx context.Context, k8scli clientset.ClientSet, inst ty
 		for _, password := range passwords {
 			addr := net.JoinHostPort(node.IP, fmt.Sprintf("%d", node.Port))
 			if snode, err = NewSentinelNode(ctx, addr, username, password, tlsConfig); err != nil {
-				if strings.Contains(err.Error(), "NOAUTH Authentication required") ||
-					strings.Contains(err.Error(), "invalid password") ||
-					strings.Contains(err.Error(), "Client sent AUTH, but no password is set") ||
-					strings.Contains(err.Error(), "called without any password configured") ||
-					strings.Contains(err.Error(), "invalid username-password pair") {
-
+				if vkcli.IsAuthRefused(err) {
 					monitor.logger.Error(err, "sentinel node auth failed, try old password", "addr", addr)
 					continue
 				}
