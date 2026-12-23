@@ -68,6 +68,37 @@ func newServedSentinelNode(t *testing.T, s *miniredis.Miniredis, pw string) *Val
 	}
 }
 
+// While the sentinel nodes roll to a new password, one that does not have it yet is reached
+// as the local user, the one its pod runs with. That holds for a node without any password
+// too, which answers AUTH with an error of its own instead of refusing the password.
+func TestValkeySentinelNode_getConnect_PasswordFallback(t *testing.T) {
+	tests := []struct {
+		name    string
+		running string // the password the node runs with, none if empty
+	}{
+		{name: "the node has no password"},
+		{name: "the node has another password", running: "old"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := miniredis.RunT(t)
+			s.RequireAuth(tt.running)
+
+			n := newServedSentinelNode(t, s, "new")
+			n.newUser, n.localUser = n.localUser, &user.User{}
+			if tt.running != "" {
+				n.localUser = newServedSentinelNode(t, s, tt.running).localUser
+			}
+
+			cli, err := n.getConnect(context.Background(), n)
+			if err != nil {
+				t.Fatalf("getConnect() error = %v, want none", err)
+			}
+			_ = cli.Close()
+		})
+	}
+}
+
 // Setup runs every command it is given and must return the error of each that failed,
 // matching ValkeyNode.Setup, without echoing command arguments that may carry a password.
 func TestValkeySentinelNode_Setup(t *testing.T) {
