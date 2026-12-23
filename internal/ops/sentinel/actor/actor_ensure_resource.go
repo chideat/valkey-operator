@@ -18,6 +18,7 @@ package actor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -29,6 +30,7 @@ import (
 	"github.com/chideat/valkey-operator/api/core/helper"
 	"github.com/chideat/valkey-operator/internal/actor"
 	"github.com/chideat/valkey-operator/internal/builder"
+	"github.com/chideat/valkey-operator/internal/builder/aclbuilder"
 	"github.com/chideat/valkey-operator/internal/builder/certbuilder"
 	"github.com/chideat/valkey-operator/internal/builder/overwrite"
 	"github.com/chideat/valkey-operator/internal/builder/sabuilder"
@@ -37,7 +39,9 @@ import (
 	ops "github.com/chideat/valkey-operator/internal/ops/sentinel"
 	"github.com/chideat/valkey-operator/internal/util"
 	"github.com/chideat/valkey-operator/pkg/kubernetes"
+	"github.com/chideat/valkey-operator/pkg/security/acl"
 	"github.com/chideat/valkey-operator/pkg/types"
+	"github.com/chideat/valkey-operator/pkg/types/user"
 	"github.com/go-logr/logr"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -97,6 +101,9 @@ func (a *actorEnsureResource) Do(ctx context.Context, val types.Instance) *actor
 		return ret
 	}
 	if ret := a.ensureConfigMap(ctx, sentinel, logger); ret != nil {
+		return ret
+	}
+	if ret := a.ensureACLConfigMap(ctx, sentinel, logger); ret != nil {
 		return ret
 	}
 	if ret := a.ensureValkeySSL(ctx, sentinel, logger); ret != nil {
@@ -248,6 +255,53 @@ func (a *actorEnsureResource) ensureConfigMap(ctx context.Context, inst types.Se
 	}
 	if err := a.client.UpdateIfConfigMapChanged(ctx, senitnelConfigMap); err != nil {
 		return actor.NewResultWithError(ops.CommandRequeue, err)
+	}
+	return nil
+}
+
+// ensureACLConfigMap keeps the accounts of the sentinel nodes in an ACL ConfigMap like that of
+// the data nodes. So far there is only the default user, whose password the nodes still read
+// from the secret itself, so the ConfigMap is for their clients. The nodes take another password
+// one after another: the one before it stays in the ConfigMap as an additional password until it
+// changes again, and the ConfigMap is written before ensureStatefulSet restarts the first node.
+func (a *actorEnsureResource) ensureACLConfigMap(ctx context.Context, inst types.SentinelInstance, logger logr.Logger) *actor.ActorResult {
+	defaultUser := &user.User{
+		Name:  user.DefaultUserName,
+		Role:  user.RoleDeveloper,
+		Rules: []*user.Rule{{Categories: []string{"all"}, KeyPatterns: []string{"*"}, Channels: []string{"*"}}},
+	}
+	if secretName := inst.Definition().Spec.Access.DefaultPasswordSecret; secretName != "" {
+		defaultUser.Password = &user.Password{SecretName: secretName}
+	}
+
+	name := aclbuilder.GenerateACLConfigMapName(inst.Arch(), inst.GetName())
+	cm, err := a.client.GetConfigMap(ctx, inst.GetNamespace(), name)
+	if errors.IsNotFound(err) {
+		cm = aclbuilder.GenerateACLConfigMap(inst, types.Users{defaultUser}.Encode(true))
+		if err := a.client.CreateIfNotExistsConfigMap(ctx, inst.GetNamespace(), cm); err != nil {
+			logger.Error(err, "create acl configMap failed", "target", client.ObjectKeyFromObject(cm))
+			return actor.RequeueWithError(err)
+		}
+		return nil
+	} else if err != nil {
+		logger.Error(err, "get acl configMap failed", "target", util.ObjectKey(inst.GetNamespace(), name))
+		return actor.RequeueWithError(err)
+	}
+
+	var oldUser user.User
+	if err := json.Unmarshal([]byte(cm.Data[user.DefaultUserName]), &oldUser); err != nil {
+		logger.Error(err, "parse default user failed", "target", client.ObjectKeyFromObject(cm))
+		return actor.RequeueWithError(err)
+	}
+	if oldUser.GetPassword().GetSecretName() == defaultUser.GetPassword().GetSecretName() {
+		return nil
+	}
+	if oldUser.Password != nil {
+		defaultUser.AdditionalPasswords = []*user.Password{oldUser.Password}
+	}
+	if err := acl.ApplyUsersToConfigMap(ctx, a.client, inst.GetNamespace(), name, types.Users{defaultUser}); err != nil {
+		logger.Error(err, "update acl configMap failed", "target", client.ObjectKeyFromObject(cm))
+		return actor.RequeueWithError(err)
 	}
 	return nil
 }

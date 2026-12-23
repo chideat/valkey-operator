@@ -542,6 +542,8 @@ Use `printf '%s'`, not `echo`: a trailing newline would become part of the hashe
 
 When a failover instance is created with `spec.sentinel.access.defaultPasswordSecret` left empty, it is set to `sentinel-acl-<name>-default-secret`, and the operator generates that Secret before it starts the sentinel nodes. A client that asks the sentinel nodes for the primary needs this password, as well as the default user's for the primary itself. To use a password of your own, name your Secret in `defaultPasswordSecret` when you create the instance. No password is generated when `spec.sentinel.sentinelReference` points to sentinel nodes the operator does not run, or when the admission webhooks are disabled.
 
+To change the password of a running instance, name another Secret in `defaultPasswordSecret`, or clear the field to have none. The operator restarts the sentinel nodes and the data nodes with it, one of each at a time, and the primary hands over to a replica before it restarts. Until the last one is back, some sentinel nodes take only the new password and the others only the previous one. Do not write the new password into the Secret in use instead: the running sentinel nodes then fail their liveness probes, and several of them restart at the same time. Do not delete the Secret of the previous password either: the operator reads it until the password changes again, and cannot manage the instance without it.
+
 ### Limiting a User to Some Databases
 
 With Valkey 9.1 or later, `aclRules` can limit a user to some databases with `db=<id>[,<id>...]`, or to none with `resetdbs`. This user can select, read, write and flush databases 2 and 3 only:
