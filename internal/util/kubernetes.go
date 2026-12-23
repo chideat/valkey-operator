@@ -400,6 +400,15 @@ func IsServiceChanged(ns, os *corev1.Service, logger logr.Logger) bool {
 	if oldSvc.Spec.ExternalTrafficPolicy == "" {
 		oldSvc.Spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyTypeCluster
 	}
+	// Without a preference the builders leave the IP families unset and the API server fills
+	// in the cluster's own (see builder.IPFamilySpec). What it filled in is not a change: it
+	// would be found again after every update, and each one restarts a pod.
+	if newSvc.Spec.IPFamilyPolicy == nil || oldSvc.Spec.IPFamilyPolicy == nil {
+		newSvc.Spec.IPFamilyPolicy, oldSvc.Spec.IPFamilyPolicy = nil, nil
+	}
+	if len(newSvc.Spec.IPFamilies) == 0 || len(oldSvc.Spec.IPFamilies) == 0 {
+		newSvc.Spec.IPFamilies, oldSvc.Spec.IPFamilies = nil, nil
+	}
 
 	if !cmp.Equal(newSvc.Spec.Selector, oldSvc.Spec.Selector, cmpopts.EquateEmpty()) ||
 		!cmp.Equal(newSvc.Spec.IPFamilyPolicy, oldSvc.Spec.IPFamilyPolicy, cmpopts.EquateEmpty()) ||

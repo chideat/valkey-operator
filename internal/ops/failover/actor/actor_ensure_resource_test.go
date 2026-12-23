@@ -420,6 +420,60 @@ func TestEnsureServiceNoticesOverwrites(t *testing.T) {
 	}
 }
 
+// TestEnsureServiceWithoutIPFamily: an instance without spec.access.ipFamilyPrefer, such as
+// one created before v2.0.0, leaves the IP families of its Services to the API server. The
+// actor took what the API server filled in for a change of the pod Services: it restarted
+// the last pod, again and again, and never got to the StatefulSet.
+func TestEnsureServiceWithoutIPFamily(t *testing.T) {
+	for _, access := range []core.InstanceAccess{
+		{ServiceType: corev1.ServiceTypeClusterIP},
+		{ServiceType: corev1.ServiceTypeNodePort, Ports: "30001,30002"},
+	} {
+		t.Run(string(access.ServiceType), func(t *testing.T) {
+			ctx := context.Background()
+			inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{
+				ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"},
+				Spec:       v1alpha1.FailoverSpec{Replicas: 2, Access: access},
+			})
+			podService := func(index int) func(types.FailoverInstance) (*corev1.Service, error) {
+				return func(inst types.FailoverInstance) (*corev1.Service, error) {
+					if access.Ports != "" {
+						return failoverbuilder.GeneratePodNodePortService(inst, index, int32(30001+index))
+					}
+					return failoverbuilder.GeneratePodService(inst, index)
+				}
+			}
+
+			clientMock := &mocks.ClientSet{}
+			var live []corev1.Service
+			for _, generate := range []func(types.FailoverInstance) (*corev1.Service, error){
+				failoverbuilder.GenerateReadWriteService,
+				failoverbuilder.GenerateReadonlyService,
+				failoverbuilder.GenerateExporterService,
+				podService(0),
+				podService(1),
+			} {
+				svc, err := generate(inst)
+				require.NoError(t, err)
+				require.Empty(t, svc.Spec.IPFamilies)
+				svc.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
+				svc.Spec.IPFamilyPolicy = ptr.To(corev1.IPFamilyPolicySingleStack)
+				clientMock.On("GetService", ctx, "default", svc.Name).Return(svc, nil)
+				live = append(live, *svc)
+			}
+			clientMock.On("GetServiceByLabels", ctx, "default", mock.Anything).Return(&corev1.ServiceList{Items: live}, nil)
+			clientMock.On("UpdateService", ctx, "default", mock.Anything).Return(nil).Maybe()
+			clientMock.On("GetPod", ctx, "default", mock.Anything).Return(&corev1.Pod{}, nil).Maybe()
+			clientMock.On("DeletePod", ctx, "default", mock.Anything).Return(nil).Maybe()
+
+			a := &actorEnsureResource{client: clientMock, logger: logr.Discard()}
+			assert.Nil(t, a.ensureService(ctx, inst, logr.Discard()))
+			clientMock.AssertNotCalled(t, "UpdateService", ctx, "default", mock.Anything)
+			clientMock.AssertNotCalled(t, "DeletePod", ctx, "default", mock.Anything)
+		})
+	}
+}
+
 // TestEnsureNodePortServiceNoticesOverwrites: with spec.access.ports, the pod
 // Services keep their node ports, and a change of their overwrites updates them
 // without restarting a pod.
