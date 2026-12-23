@@ -29,6 +29,7 @@ import (
 	"math/big"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -319,6 +320,59 @@ func TestNewValkeyClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestValkeyClient_FallbackPasswords: while several nodes take another password one after
+// another, a client that knows both gets on with each of them. An empty one stands for none.
+func TestValkeyClient_FallbackPasswords(t *testing.T) {
+	testCases := []struct {
+		name      string
+		node      string
+		password  string
+		fallbacks []string
+		wantErr   string
+	}{
+		{name: "the node has the password", node: "new", password: "new", fallbacks: []string{"old"}},
+		{name: "the node has the first fallback", node: "old", password: "new", fallbacks: []string{"old", ""}},
+		{name: "the node has the second fallback", node: "older", password: "new", fallbacks: []string{"old", "older"}},
+		{name: "the node has no password yet", node: "", password: "new", fallbacks: []string{"new", ""}},
+		{name: "the node has no password any more", node: "", password: "", fallbacks: []string{"old"}},
+		{name: "the node still has a password", node: "old", password: "", fallbacks: []string{"old"}},
+		{name: "the node has another one", node: "other", password: "new", fallbacks: []string{"old"}, wantErr: "WRONGPASS"},
+		{name: "no fallback", node: "old", password: "new", wantErr: "WRONGPASS"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := miniredis.RunT(t)
+			if tc.node != "" {
+				s.RequireAuth(tc.node)
+			}
+			client := NewValkeyClient(s.Addr(), AuthConfig{Password: tc.password, FallbackPasswords: tc.fallbacks})
+			defer client.Close()
+
+			err := client.Ping(context.Background())
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("Unexpected error: %v", err)
+			} else if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("Expected error: %s, got: %v", tc.wantErr, err)
+			}
+		})
+	}
+
+	// only a refused login is a reason to try another password
+	t.Run("the node fails for another reason", func(t *testing.T) {
+		s := miniredis.RunT(t)
+		s.SetError("LOADING the node is loading the dataset in memory")
+		client := NewValkeyClient(s.Addr(), AuthConfig{Password: "new", FallbackPasswords: []string{"old", ""}})
+		defer client.Close()
+
+		if err := client.Ping(context.Background()); err == nil || !strings.Contains(err.Error(), "LOADING") {
+			t.Errorf("Expected error: LOADING, got: %v", err)
+		}
+		if n := s.TotalConnectionCount(); n != 1 {
+			t.Errorf("Expected one connection, got: %d", n)
+		}
+	})
 }
 
 func TestValkeyClient_Do(t *testing.T) {

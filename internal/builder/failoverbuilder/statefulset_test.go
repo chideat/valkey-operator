@@ -28,6 +28,7 @@ import (
 	"github.com/chideat/valkey-operator/pkg/types/user"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -133,4 +134,27 @@ func TestGenerateStatefulSetAppliesOverwrites(t *testing.T) {
 	assert.Equal(t, []string{"--include-system-metrics=true"}, args)
 	assert.NotEmpty(t, sts.Annotations[overwrite.ChecksumAnnotation])
 	assert.Equal(t, []string{"Warning Overwrites overwrites for " + sts.Name + ": spec.replicas restored"}, inst.Events())
+}
+
+// boundFailover is a failover instance whose sentinel nodes the operator runs.
+type boundFailover struct{ *testutil.FakeFailoverInstance }
+
+func (boundFailover) IsBindedSentinel() bool { return true }
+
+// TestMonitorEnvs: the data pods are given the secret of the monitor's operator account, and the
+// ACL ConfigMap of the sentinel nodes if the operator runs these.
+func TestMonitorEnvs(t *testing.T) {
+	inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{
+		ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"},
+		Status:     v1alpha1.FailoverStatus{Monitor: v1alpha1.MonitorStatus{PasswordSecret: "sentinel-password"}},
+	}).WithMonitor(sentinelMonitor{})
+	secret := corev1.EnvVar{Name: "MONITOR_OPERATOR_SECRET_NAME", Value: "sentinel-password"}
+
+	envs := buildEnvs(boundFailover{inst}, &user.User{}, "")
+	assert.Contains(t, envs, secret)
+	assert.Contains(t, envs, corev1.EnvVar{Name: "MONITOR_ACL_CONFIGMAP_NAME", Value: "rfs-acl-demo"})
+
+	envs = buildEnvs(inst, &user.User{}, "")
+	assert.Contains(t, envs, secret)
+	assert.Contains(t, envs, corev1.EnvVar{Name: "MONITOR_ACL_CONFIGMAP_NAME"})
 }

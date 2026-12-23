@@ -19,12 +19,14 @@ package commands
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/chideat/valkey-operator/internal/util"
+	"github.com/chideat/valkey-operator/pkg/types/user"
 	"github.com/chideat/valkey-operator/pkg/valkey"
 	"go.uber.org/zap/zapcore"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -51,6 +53,7 @@ func LoadMonitorAuthInfo(c *cli.Context, ctx context.Context, client *kubernetes
 	var (
 		namespace      = c.String("namespace")
 		passwordSecret = c.String("monitor-operator-secret-name")
+		aclConfigMap   = c.String("monitor-acl-config")
 		// tls
 		isTLSEnabled  = c.Bool("tls")
 		tlsKeyFile    = c.String("tls-key-file")
@@ -75,15 +78,58 @@ func LoadMonitorAuthInfo(c *cli.Context, ctx context.Context, client *kubernetes
 			return nil, err
 		}
 	}
+	var fallbacks []string
+	if aclConfigMap != "" {
+		if fallbacks, err = loadMonitorFallbackPasswords(ctx, client, namespace, aclConfigMap); err != nil {
+			return nil, err
+		}
+	}
 	if isTLSEnabled {
 		if tlsConf, err = LoadTLSCofig(tlsKeyFile, tlsCertFile, tlsCACertFile); err != nil {
 			return nil, err
 		}
 	}
 	return &valkey.AuthInfo{
-		Password:  password,
-		TLSConfig: tlsConf,
+		Password:          password,
+		FallbackPasswords: fallbacks,
+		TLSConfig:         tlsConf,
 	}, nil
+}
+
+// loadMonitorFallbackPasswords returns every password of the default user in the ACL ConfigMap
+// of the sentinel nodes. The secret name a pod was started with is out of date once the nodes
+// take another password; the ConfigMap has the current one and the one before it. Unlike the
+// loader of the data nodes' ACL, it leaves out a secret that is gone: the other may still do.
+func loadMonitorFallbackPasswords(ctx context.Context, client *kubernetes.Clientset, namespace, name string) ([]string, error) {
+	var cm *corev1.ConfigMap
+	if err := RetryGet(func() (err error) {
+		cm, err = client.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
+		return err
+	}); errors.IsNotFound(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var defaultUser user.User
+	if err := json.Unmarshal([]byte(cm.Data[user.DefaultUserName]), &defaultUser); err != nil {
+		return nil, fmt.Errorf("parse default user of configmap %s failed, error=%s", name, err)
+	}
+
+	var passwords []string
+	for _, ref := range defaultUser.AllPasswords() {
+		var secret *corev1.Secret
+		if err := RetryGet(func() (err error) {
+			secret, err = client.CoreV1().Secrets(namespace).Get(ctx, ref.SecretName, metav1.GetOptions{})
+			return err
+		}); errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		passwords = append(passwords, string(secret.Data[user.PasswordSecretKey]))
+	}
+	// a node that has yet to get its first password takes a client without one
+	return append(passwords, ""), nil
 }
 
 func LoadAuthInfo(c *cli.Context, ctx context.Context) (*valkey.AuthInfo, error) {
