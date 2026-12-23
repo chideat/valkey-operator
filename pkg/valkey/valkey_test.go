@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"reflect"
@@ -215,6 +216,33 @@ func TestSentinelMonitorNode_IsFailovering(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.args.Node.IsFailovering() != tc.want {
 				t.Errorf("Expected: %t, got: %t", tc.want, tc.args.Node.IsFailovering())
+			}
+		})
+	}
+}
+
+// The replies are those of real nodes: the current ones of Valkey 7.2 to 9.2, the others of
+// Redis 5.
+func TestIsAuthRefused(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "no error"},
+		{name: "no password given", err: errors.New("NOAUTH Authentication required."), want: true},
+		{name: "wrong password", err: errors.New("WRONGPASS invalid username-password pair or user is disabled."), want: true},
+		{name: "wrong password, Redis 5", err: errors.New("ERR invalid password"), want: true},
+		{name: "node without a password", err: errors.New("ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"), want: true},
+		{name: "node without a password, Redis 5", err: errors.New("ERR Client sent AUTH, but no password is set"), want: true},
+		{name: "node down", err: errors.New("dial tcp 10.0.0.1:26379: connect: connection refused")},
+		{name: "node loading its data", err: errors.New("LOADING Valkey is loading the dataset in memory")},
+		{name: "command not allowed", err: errors.New("NOPERM User app has no permissions to run the 'ping' command")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsAuthRefused(tt.err); got != tt.want {
+				t.Errorf("IsAuthRefused(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}

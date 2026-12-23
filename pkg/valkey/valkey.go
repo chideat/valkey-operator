@@ -166,6 +166,28 @@ type AuthConfig struct {
 
 type AuthInfo = AuthConfig
 
+// authRefusals are the texts by which a node refuses the credentials a client connected
+// with. Which one it sends depends on what the node itself has, and on its version.
+var authRefusals = []string{
+	// the node has a password and the client gave none
+	"NOAUTH Authentication required",
+	// the node has another password; the second is Redis before 6
+	"invalid username-password pair",
+	"invalid password",
+	// the node has no password and the client gave one; the second is Redis before 6
+	"called without any password configured",
+	"Client sent AUTH, but no password is set",
+}
+
+// IsAuthRefused reports whether err is a node's refusal of the credentials of the client, so
+// that the node may still take others. Any other error, such as that of a node that is down,
+// says nothing about the credentials.
+func IsAuthRefused(err error) bool {
+	return err != nil && slices.ContainsFunc(authRefusals, func(text string) bool {
+		return strings.Contains(err.Error(), text)
+	})
+}
+
 type valkeyClient struct {
 	authInfo *AuthConfig
 	addr     string

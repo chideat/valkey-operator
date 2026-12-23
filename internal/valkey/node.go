@@ -266,7 +266,7 @@ func (n *ValkeyNode) getValkeyConnect(ctx context.Context, node *ValkeyNode) (vk
 		}
 		name := user.Name
 		password := user.Password.String()
-		vkcli := vkcli.NewValkeyClient(addr, vkcli.AuthConfig{
+		cli := vkcli.NewValkeyClient(addr, vkcli.AuthConfig{
 			Username:  name,
 			Password:  password,
 			TLSConfig: node.tlsConfig,
@@ -275,18 +275,14 @@ func (n *ValkeyNode) getValkeyConnect(ctx context.Context, node *ValkeyNode) (vk
 		nctx, cancel := context.WithTimeout(ctx, time.Second*10)
 		defer cancel()
 
-		if err = vkcli.Ping(nctx); err != nil {
-			if strings.Contains(err.Error(), "NOAUTH Authentication required") ||
-				strings.Contains(err.Error(), "invalid password") ||
-				strings.Contains(err.Error(), "Client sent AUTH, but no password is set") ||
-				strings.Contains(err.Error(), "called without any password configured") ||
-				strings.Contains(err.Error(), "invalid username-password pair") {
+		if err = cli.Ping(nctx); err != nil {
+			if vkcli.IsAuthRefused(err) {
 				continue
 			}
 			logger.Error(err, "check connection to valkey failed", "address", node.DefaultInternalIP().String())
 			return nil, err
 		}
-		return vkcli, nil
+		return cli, nil
 	}
 	if err == nil {
 		err = fmt.Errorf("no usable account to connect to valkey instance")
