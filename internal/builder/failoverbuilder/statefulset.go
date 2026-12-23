@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/chideat/valkey-operator/api/core"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
 	v1 "github.com/chideat/valkey-operator/api/v1alpha1"
 	"github.com/chideat/valkey-operator/internal/builder"
@@ -60,6 +61,7 @@ const (
 	ValkeyOptVolumeMountPath = "/opt"
 
 	MonitorOperatorSecretName = "MONITOR_OPERATOR_SECRET_NAME"
+	MonitorACLConfigMapName   = "MONITOR_ACL_CONFIGMAP_NAME"
 )
 
 const (
@@ -166,6 +168,10 @@ func buildEnvs(inst types.FailoverInstance, opUser *user.User, aclConfigMapName 
 		}
 		monitorUri = fmt.Sprintf("sentinel://%s", strings.Join(sentinelNodes, ","))
 	}
+	var monitorACLConfigMapName string
+	if inst.IsBindedSentinel() {
+		monitorACLConfigMapName = aclbuilder.GenerateACLConfigMapName(core.ValkeySentinel, rf.Name)
+	}
 
 	envs := []corev1.EnvVar{
 		{
@@ -235,6 +241,10 @@ func buildEnvs(inst types.FailoverInstance, opUser *user.User, aclConfigMapName 
 		{
 			Name:  MonitorOperatorSecretName,
 			Value: rf.Status.Monitor.PasswordSecret,
+		},
+		{
+			Name:  MonitorACLConfigMapName,
+			Value: monitorACLConfigMapName,
 		},
 	}
 

@@ -83,6 +83,8 @@ var (
 	envNames = []string{
 		"ACL_CONFIGMAP_NAME",
 		"IP_FAMILY_PREFER",
+		// failoverbuilder.MonitorACLConfigMapName
+		"MONITOR_ACL_CONFIGMAP_NAME",
 		// failoverbuilder.MonitorOperatorSecretName
 		"MONITOR_OPERATOR_SECRET_NAME",
 		"MONITOR_POLICY",
