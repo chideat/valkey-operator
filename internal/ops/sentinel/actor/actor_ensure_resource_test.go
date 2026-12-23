@@ -501,6 +501,58 @@ func TestEnsureServiceNoticesOverwrites(t *testing.T) {
 	}
 }
 
+// TestEnsureServiceWithoutIPFamily: a Sentinel without spec.access.ipFamilyPrefer leaves the
+// IP families of its Services to the API server. The actor took what the API server filled in
+// for a change of the pod Services: it restarted the last pod, again and again, and never got
+// to the StatefulSet.
+func TestEnsureServiceWithoutIPFamily(t *testing.T) {
+	for _, access := range []core.InstanceAccess{
+		{ServiceType: corev1.ServiceTypeClusterIP},
+		{ServiceType: corev1.ServiceTypeNodePort, Ports: "30001,30002,30003"},
+	} {
+		t.Run(string(access.ServiceType), func(t *testing.T) {
+			ctx := context.Background()
+			inst := testutil.NewFakeSentinelInstance(&v1alpha1.Sentinel{
+				ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"},
+				Spec: v1alpha1.SentinelSpec{
+					Replicas: 3,
+					Access:   v1alpha1.SentinelInstanceAccess{InstanceAccess: access},
+				},
+			})
+
+			headless, err := sentinelbuilder.GenerateSentinelHeadlessService(inst)
+			require.NoError(t, err)
+			live := []corev1.Service{*headless}
+			for i := range 3 {
+				var port int32
+				if access.Ports != "" {
+					port = int32(30001 + i)
+				}
+				svc, err := sentinelbuilder.GeneratePodNodePortService(inst, i, port)
+				require.NoError(t, err)
+				live = append(live, *svc)
+			}
+
+			clientMock := &mocks.ClientSet{}
+			for i := range live {
+				require.Empty(t, live[i].Spec.IPFamilies)
+				live[i].Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
+				live[i].Spec.IPFamilyPolicy = ptr.To(corev1.IPFamilyPolicySingleStack)
+				clientMock.On("GetService", ctx, "default", live[i].Name).Return(&live[i], nil)
+			}
+			clientMock.On("GetServiceByLabels", ctx, "default", mock.Anything).Return(&corev1.ServiceList{Items: live}, nil)
+			clientMock.On("UpdateService", ctx, "default", mock.Anything).Return(nil).Maybe()
+			clientMock.On("GetPod", ctx, "default", mock.Anything).Return(&corev1.Pod{}, nil).Maybe()
+			clientMock.On("DeletePod", ctx, "default", mock.Anything).Return(nil).Maybe()
+
+			a := &actorEnsureResource{client: clientMock, logger: logr.Discard()}
+			assert.Nil(t, a.ensureService(ctx, inst, logr.Discard()))
+			clientMock.AssertNotCalled(t, "UpdateService", ctx, "default", mock.Anything)
+			clientMock.AssertNotCalled(t, "DeletePod", ctx, "default", mock.Anything)
+		})
+	}
+}
+
 // TestEnsureNodePortServiceFitsTheOldType: when spec.access.ports turns the
 // pod Services from ClusterIP into NodePort, the actor first updates them with
 // their old type. An externalTrafficPolicy from the overwrites, which only the
