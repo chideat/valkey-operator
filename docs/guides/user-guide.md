@@ -542,7 +542,20 @@ Use `printf '%s'`, not `echo`: a trailing newline would become part of the hashe
 
 When a failover instance is created with `spec.sentinel.access.defaultPasswordSecret` left empty, it is set to `sentinel-acl-<name>-default-secret`, and the operator generates that Secret before it starts the sentinel nodes. A client that asks the sentinel nodes for the primary needs this password, as well as the default user's for the primary itself. To use a password of your own, name your Secret in `defaultPasswordSecret` when you create the instance. No password is generated when `spec.sentinel.sentinelReference` points to sentinel nodes the operator does not run, or when the admission webhooks are disabled.
 
-To change the password of a running instance, name another Secret in `defaultPasswordSecret`, or clear the field to have none. The operator restarts the sentinel nodes and the data nodes with it, one of each at a time, and the primary hands over to a replica before it restarts. Until the last one is back, some sentinel nodes take only the new password and the others only the previous one. Do not write the new password into the Secret in use instead: the running sentinel nodes then fail their liveness probes, and several of them restart at the same time. Do not delete the Secret of the previous password either: the operator reads it until the password changes again, and cannot manage the instance without it.
+To change the password of a running instance, name another Secret in `defaultPasswordSecret`. An instance without a password gets its first one the same way, and clearing the field takes the password away. Releases up to v2.1.1 do not apply a first password to a running instance.
+
+The operator restarts the sentinel nodes and the data nodes with it, one of each at a time, and the primary hands over to a replica before it restarts. The change is over when every pod has restarted and the instance is `Ready` again. Until then:
+
+- Some sentinel nodes take only the new password and the others only the previous one, so a client is refused by some of them whichever of the two it has. Give the clients the new password by the time the change is over: no sentinel node takes the previous one then.
+- Clients cannot write for some seconds each time the primary hands over, and in rare cases for a couple of minutes. As with any failover, the writes of the last seconds before it can be lost.
+- Do not change the password again. The operator and the data nodes know the current password and the one before it, and no older one.
+
+> **Warning:** the change restarts every pod of the instance, the sentinel nodes and the data nodes at the same time. A data node that starts while most of the sentinel nodes cannot answer it becomes a primary with no data, and an instance without storage can then come back empty. A change by itself rarely meets that moment. It is more likely when another data pod stops during the change, because its node fails, it is evicted or somebody deletes it. If the data must survive, back it up before the change or run the instance with storage, and leave its pods alone until the change is over.
+
+Two things break a change:
+
+- Writing the new password into the Secret in use, instead of naming another one. The running sentinel nodes then fail their liveness probes, and several of them restart at the same time.
+- Deleting the Secret of the previous password. The operator reads it until the password changes again, and cannot manage the instance without it.
 
 ### Limiting a User to Some Databases
 
