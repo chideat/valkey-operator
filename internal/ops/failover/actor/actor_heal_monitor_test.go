@@ -22,6 +22,7 @@ import (
 
 	"github.com/chideat/valkey-operator/api/core"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
+	"github.com/chideat/valkey-operator/internal/actor"
 	ops "github.com/chideat/valkey-operator/internal/ops/failover"
 	"github.com/chideat/valkey-operator/internal/testutil"
 	"github.com/chideat/valkey-operator/internal/valkey/failover/monitor"
@@ -245,6 +246,54 @@ func TestHealMonitorBindsANodeWithoutDataToTheStoppingPrimary(t *testing.T) {
 			assert.Equal(t, tt.want, tt.other.ReplicaOfs())
 			assert.Empty(t, tt.primary.ReplicaOfs())
 			assert.Empty(t, mon.monitored)
+		})
+	}
+}
+
+// The actor binds every node to the primary the sentinel nodes know. When that one had no data
+// and another primary had, the one with the data was made its replica and loaded an empty data set.
+func TestHealMonitorDoesNotBindANodeWithDataToAPrimaryWithout(t *testing.T) {
+	const primaryIP, otherIP = "10.0.0.1", "10.0.0.2"
+	tests := []struct {
+		name          string
+		primary       *testutil.FakeValkeyNode
+		other         *testutil.FakeValkeyNode
+		wantReplicaOf []string
+		wantMonitored []string
+		wantCommand   actor.Command
+	}{
+		{name: "a primary with data is registered as the primary instead",
+			primary:       healNode("empty", primaryIP, core.NodeRoleMaster, 0, "100", ""),
+			other:         healNode("full", otherIP, core.NodeRoleMaster, 1000, "101", ""),
+			wantMonitored: []string{"full"},
+			wantCommand:   ops.CommandRequeue},
+		{name: "a replica with data is bound to a primary without data, as before: the primary may have been emptied on purpose",
+			primary:       healNode("empty", primaryIP, core.NodeRoleMaster, 0, "100", ""),
+			other:         healNode("stale", otherIP, core.NodeRoleReplica, 1000, "101", "10.0.0.9"),
+			wantReplicaOf: []string{primaryIP + ":6379"}},
+		{name: "a node without data is bound to a primary without data, as before",
+			primary:       healNode("empty", primaryIP, core.NodeRoleMaster, 0, "100", ""),
+			other:         healNode("other", otherIP, core.NodeRoleMaster, 0, "101", ""),
+			wantReplicaOf: []string{primaryIP + ":6379"}},
+		{name: "a node with data is bound to a primary with data, as before",
+			primary:       healNode("full", primaryIP, core.NodeRoleMaster, 1000, "100", ""),
+			other:         healNode("other", otherIP, core.NodeRoleMaster, 10, "101", ""),
+			wantReplicaOf: []string{primaryIP + ":6379"}},
+	}
+	a := &actorHealMaster{logger: logr.Discard()}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mon := &fakeHealSentinel{master: &vkcli.SentinelMonitorNode{IP: primaryIP, Port: "6379", Flags: "master"}}
+			inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{}).WithNodes(tt.primary, tt.other).WithMonitor(mon)
+
+			res := a.Do(context.Background(), inst)
+			if tt.wantCommand == nil {
+				assert.Nil(t, res)
+			} else {
+				assert.Equal(t, tt.wantCommand, res.NextCommand())
+			}
+			assert.Equal(t, tt.wantReplicaOf, tt.other.ReplicaOfs())
+			assert.Equal(t, tt.wantMonitored, mon.monitored)
 		})
 	}
 }
