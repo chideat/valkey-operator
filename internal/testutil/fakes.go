@@ -53,6 +53,7 @@ type FakeValkeyNode struct {
 	port         int
 	role         core.NodeRole
 	replicaOfErr error
+	config       map[string]string
 	info         vkcli.NodeInfo
 	ready        bool
 	setupErr     error
@@ -101,6 +102,13 @@ func (m *FakeValkeyNode) WithSetupRefusing(key string) *FakeValkeyNode {
 
 // Setups returns the commands each Setup call received, in order.
 func (m *FakeValkeyNode) Setups() [][]any { return m.setups }
+
+// WithConfig sets what Config returns, such as the replica-priority.
+func (m *FakeValkeyNode) WithConfig(config map[string]string) *FakeValkeyNode {
+	m.config = config
+	return m
+}
+
 // WithReplicaOfErr makes ReplicaOf return the given error.
 func (m *FakeValkeyNode) WithReplicaOfErr(err error) *FakeValkeyNode {
 	m.replicaOfErr = err
@@ -122,7 +130,7 @@ func (m *FakeValkeyNode) CurrentVersion() version.ValkeyVersion { return version
 func (m *FakeValkeyNode) IsACLApplied() bool                    { return true }
 func (m *FakeValkeyNode) Role() core.NodeRole                   { return m.role }
 func (m *FakeValkeyNode) Slots() *slot.Slots                    { return nil }
-func (m *FakeValkeyNode) Config() map[string]string             { return nil }
+func (m *FakeValkeyNode) Config() map[string]string             { return m.config }
 func (m *FakeValkeyNode) ConfigedMasterIP() string              { return "" }
 func (m *FakeValkeyNode) ConfigedMasterPort() string            { return "" }
 func (m *FakeValkeyNode) Setup(ctx context.Context, margs ...[]any) error {
