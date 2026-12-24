@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/chideat/valkey-operator/api/core"
+	"github.com/chideat/valkey-operator/api/v1alpha1"
 	ops "github.com/chideat/valkey-operator/internal/ops/failover"
 	"github.com/chideat/valkey-operator/internal/testutil"
 	"github.com/chideat/valkey-operator/internal/valkey/failover/monitor"
@@ -170,6 +171,80 @@ func TestCandidatePickerTakesAStoppingNodeWhenItAloneHasData(t *testing.T) {
 				name = got.GetName()
 			}
 			assert.Equal(t, tt.want, name)
+		})
+	}
+}
+
+// fakeHealSentinel is a monitor whose sentinel nodes agree on a primary.
+type fakeHealSentinel struct {
+	types.FailoverMonitor
+	master    *vkcli.SentinelMonitorNode
+	monitored []string
+}
+
+func (f *fakeHealSentinel) Master(context.Context, ...bool) (*vkcli.SentinelMonitorNode, error) {
+	return f.master, nil
+}
+func (f *fakeHealSentinel) Inited(context.Context) (bool, error) { return true, nil }
+func (f *fakeHealSentinel) Replicas(context.Context) ([]*vkcli.SentinelMonitorNode, error) {
+	return nil, nil
+}
+func (f *fakeHealSentinel) Monitor(_ context.Context, node types.ValkeyNode) error {
+	f.monitored = append(f.monitored, node.GetName())
+	return nil
+}
+
+// healNode is a ready data node; master is the address it replicates from, "" for none.
+func healNode(name, ip string, role core.NodeRole, dbsize int64, priority, master string) *testutil.FakeValkeyNode {
+	node := testutil.NewFakeValkeyNode(name, ip, 6379, role).
+		WithInfo(vkcli.NodeInfo{Dbsize: dbsize}).
+		WithConfig(map[string]string{"replica-priority": priority})
+	if master != "" {
+		node.WithMaster(master, "6379")
+	}
+	return node
+}
+
+// While the primary the sentinel nodes know is stopping, the actor did nothing. A node that had
+// started without finding the primary stayed a primary without data, the stopping one found no
+// replica to hand over to, and its data was gone with it.
+func TestHealMonitorBindsANodeWithoutDataToTheStoppingPrimary(t *testing.T) {
+	const primaryIP, otherIP = "10.0.0.1", "10.0.0.2"
+	tests := []struct {
+		name    string
+		primary *testutil.FakeValkeyNode
+		other   *testutil.FakeValkeyNode
+		want    []string
+	}{
+		{name: "a primary without data is bound to it",
+			primary: healNode("stopping", primaryIP, core.NodeRoleMaster, 1000, "0", ""),
+			other:   healNode("empty", otherIP, core.NodeRoleMaster, 0, "101", ""),
+			want:    []string{primaryIP + ":6379"}},
+		{name: "a replica without data of a primary that is gone is bound to it",
+			primary: healNode("stopping", primaryIP, core.NodeRoleMaster, 1000, "0", ""),
+			other:   healNode("empty", otherIP, core.NodeRoleReplica, 0, "101", "10.0.0.9"),
+			want:    []string{primaryIP + ":6379"}},
+		{name: "its replica that has not loaded the data yet is left alone",
+			primary: healNode("stopping", primaryIP, core.NodeRoleMaster, 1000, "0", ""),
+			other:   healNode("syncing", otherIP, core.NodeRoleReplica, 0, "101", primaryIP)},
+		{name: "a node with data is left alone: in a hand-over it may be the next primary",
+			primary: healNode("stopping", primaryIP, core.NodeRoleMaster, 1000, "0", ""),
+			other:   healNode("promoted", otherIP, core.NodeRoleMaster, 1000, "101", "")},
+		{name: "nothing is bound to a stopping primary without data",
+			primary: healNode("stopping", primaryIP, core.NodeRoleMaster, 0, "0", ""),
+			other:   healNode("empty", otherIP, core.NodeRoleMaster, 0, "101", "")},
+	}
+	a := &actorHealMaster{logger: logr.Discard()}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mon := &fakeHealSentinel{master: &vkcli.SentinelMonitorNode{IP: primaryIP, Port: "6379", Flags: "master"}}
+			inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{}).WithNodes(tt.primary, tt.other).WithMonitor(mon)
+
+			res := a.Do(context.Background(), inst)
+			assert.Equal(t, ops.CommandRequeue, res.NextCommand())
+			assert.Equal(t, tt.want, tt.other.ReplicaOfs())
+			assert.Empty(t, tt.primary.ReplicaOfs())
+			assert.Empty(t, mon.monitored)
 		})
 	}
 }

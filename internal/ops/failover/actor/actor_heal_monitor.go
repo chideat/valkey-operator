@@ -289,6 +289,24 @@ func (a *actorHealMaster) Do(ctx context.Context, val types.Instance) *actor.Act
 			}
 		} else {
 			logger.Info("node is flaged not to failover", "node", masterCandidate.GetName())
+			// The primary is stopping, and it hands over only to a replica. A node without data that
+			// is not its replica started without finding it, and is all that is left once the primary
+			// is gone. A node with data is not touched: in a hand-over it may be the next primary.
+			if masterCandidate.Info().Dbsize > 0 {
+				for _, node := range inst.Nodes() {
+					if !node.IsReady() || node.GetName() == masterCandidate.GetName() || node.Info().Dbsize > 0 {
+						continue
+					}
+					if net.JoinHostPort(node.ConfigedMasterIP(), node.ConfigedMasterPort()) == monitorMaster.Address() ||
+						(monitorMaster.Port != "6379" && node.ConfigedMasterPort() == monitorMaster.Port) {
+						continue
+					}
+					logger.Info("node without data is not link to the stopping master", "node", node.GetName(), "current master", monitorMaster.Address())
+					if err := node.ReplicaOf(ctx, monitorMaster.IP, monitorMaster.Port); err != nil {
+						logger.Error(err, "failed to rebind replica, rejoin in next reconcile")
+					}
+				}
+			}
 			return actor.Requeue()
 		}
 	}
