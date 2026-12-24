@@ -53,7 +53,10 @@ type FakeValkeyNode struct {
 	port         int
 	role         core.NodeRole
 	replicaOfErr error
+	replicaOfs   []string
 	config       map[string]string
+	masterIP     string
+	masterPort   string
 	info         vkcli.NodeInfo
 }
 
@@ -81,6 +84,15 @@ func (m *FakeValkeyNode) WithConfig(config map[string]string) *FakeValkeyNode {
 	return m
 }
 
+// WithMaster sets the primary the node is configured to replicate from.
+func (m *FakeValkeyNode) WithMaster(ip, port string) *FakeValkeyNode {
+	m.masterIP, m.masterPort = ip, port
+	return m
+}
+
+// ReplicaOfs returns the address of each ReplicaOf call, in order.
+func (m *FakeValkeyNode) ReplicaOfs() []string { return m.replicaOfs }
+
 // WithReplicaOfErr makes ReplicaOf return the given error.
 func (m *FakeValkeyNode) WithReplicaOfErr(err error) *FakeValkeyNode {
 	m.replicaOfErr = err
@@ -103,10 +115,11 @@ func (m *FakeValkeyNode) IsACLApplied() bool                              { retu
 func (m *FakeValkeyNode) Role() core.NodeRole                             { return m.role }
 func (m *FakeValkeyNode) Slots() *slot.Slots                              { return nil }
 func (m *FakeValkeyNode) Config() map[string]string                       { return m.config }
-func (m *FakeValkeyNode) ConfigedMasterIP() string                        { return "" }
-func (m *FakeValkeyNode) ConfigedMasterPort() string                      { return "" }
+func (m *FakeValkeyNode) ConfigedMasterIP() string                        { return m.masterIP }
+func (m *FakeValkeyNode) ConfigedMasterPort() string                      { return m.masterPort }
 func (m *FakeValkeyNode) Setup(ctx context.Context, margs ...[]any) error { return nil }
 func (m *FakeValkeyNode) ReplicaOf(ctx context.Context, ip, port string) error {
+	m.replicaOfs = append(m.replicaOfs, net.JoinHostPort(ip, port))
 	return m.replicaOfErr
 }
 func (m *FakeValkeyNode) SetACLUser(ctx context.Context, username string, passwords []string, rules string) (any, error) {
