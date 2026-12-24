@@ -581,8 +581,9 @@ func aclConfigMap(t *testing.T, secrets ...string) *corev1.ConfigMap {
 }
 
 // TestEnsureACLConfigMap: the ConfigMap has the password of the sentinel nodes and, once that
-// has changed, the one before it.
+// has changed, the one before it. Another user in it stays as it is.
 func TestEnsureACLConfigMap(t *testing.T) {
+	const app = `{"name":"app","rules":[{"allowedCommands":["sentinel|get-master-addr-by-name"]}]}`
 	for _, tc := range []struct {
 		name   string
 		live   []string // the secrets in the ConfigMap so far, nil if there is none
@@ -603,7 +604,9 @@ func TestEnsureACLConfigMap(t *testing.T) {
 			if tc.live == nil {
 				clientMock.On("GetConfigMap", ctx, "default", "rfs-acl-demo").Return(nil, kerrors.NewNotFound(schema.GroupResource{}, ""))
 			} else {
-				clientMock.On("GetConfigMap", ctx, "default", "rfs-acl-demo").Return(aclConfigMap(t, tc.live...), nil)
+				live := aclConfigMap(t, tc.live...)
+				live.Data["app"] = app
+				clientMock.On("GetConfigMap", ctx, "default", "rfs-acl-demo").Return(live, nil)
 			}
 			var written *corev1.ConfigMap
 			for _, method := range []string{"CreateIfNotExistsConfigMap", "UpdateConfigMap"} {
@@ -624,6 +627,9 @@ func TestEnsureACLConfigMap(t *testing.T) {
 			require.NotNil(t, written)
 			assert.Equal(t, "rfs-acl-demo", written.Name)
 			assert.JSONEq(t, aclConfigMap(t, tc.want...).Data["default"], written.Data["default"])
+			if tc.live != nil {
+				assert.Equal(t, app, written.Data["app"])
+			}
 		})
 	}
 }

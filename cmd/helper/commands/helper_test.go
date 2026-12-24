@@ -76,7 +76,7 @@ func TestLoadMonitorAuthInfo(t *testing.T) {
 			if tc.defaultUser != nil {
 				tc.defaultUser.Name = user.DefaultUserName
 				inst := testutil.NewFakeSentinelInstance(&v1alpha1.Sentinel{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"}})
-				objects["/api/v1/namespaces/default/configmaps/rfs-acl-demo"] = aclbuilder.GenerateACLConfigMap(inst, types.Users{tc.defaultUser}.Encode(true))
+				objects["/api/v1/namespaces/default/configmaps/rfs-acl-demo"] = aclbuilder.GenerateACLConfigMap(inst, types.Users{tc.defaultUser}.Encode(false))
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")

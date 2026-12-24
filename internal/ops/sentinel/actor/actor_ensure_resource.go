@@ -39,7 +39,6 @@ import (
 	ops "github.com/chideat/valkey-operator/internal/ops/sentinel"
 	"github.com/chideat/valkey-operator/internal/util"
 	"github.com/chideat/valkey-operator/pkg/kubernetes"
-	"github.com/chideat/valkey-operator/pkg/security/acl"
 	"github.com/chideat/valkey-operator/pkg/types"
 	"github.com/chideat/valkey-operator/pkg/types/user"
 	"github.com/go-logr/logr"
@@ -264,6 +263,9 @@ func (a *actorEnsureResource) ensureConfigMap(ctx context.Context, inst types.Se
 // from the secret itself, so the ConfigMap is for their clients. The nodes take another password
 // one after another: the one before it stays in the ConfigMap as an additional password until it
 // changes again, and the ConfigMap is written before ensureStatefulSet restarts the first node.
+//
+// The functions that make or write the users of the data nodes are not for this ConfigMap. They
+// put commands into the rules that a sentinel does not have, and a sentinel refuses such a rule.
 func (a *actorEnsureResource) ensureACLConfigMap(ctx context.Context, inst types.SentinelInstance, logger logr.Logger) *actor.ActorResult {
 	defaultUser := &user.User{
 		Name:  user.DefaultUserName,
@@ -277,7 +279,8 @@ func (a *actorEnsureResource) ensureACLConfigMap(ctx context.Context, inst types
 	name := aclbuilder.GenerateACLConfigMapName(inst.Arch(), inst.GetName())
 	cm, err := a.client.GetConfigMap(ctx, inst.GetNamespace(), name)
 	if errors.IsNotFound(err) {
-		cm = aclbuilder.GenerateACLConfigMap(inst, types.Users{defaultUser}.Encode(true))
+		data, _ := json.Marshal(defaultUser)
+		cm = aclbuilder.GenerateACLConfigMap(inst, map[string]string{user.DefaultUserName: string(data)})
 		if err := a.client.CreateIfNotExistsConfigMap(ctx, inst.GetNamespace(), cm); err != nil {
 			logger.Error(err, "create acl configMap failed", "target", client.ObjectKeyFromObject(cm))
 			return actor.RequeueWithError(err)
@@ -299,7 +302,9 @@ func (a *actorEnsureResource) ensureACLConfigMap(ctx context.Context, inst types
 	if oldUser.Password != nil {
 		defaultUser.AdditionalPasswords = []*user.Password{oldUser.Password}
 	}
-	if err := acl.ApplyUsersToConfigMap(ctx, a.client, inst.GetNamespace(), name, types.Users{defaultUser}); err != nil {
+	data, _ := json.Marshal(defaultUser)
+	cm.Data[user.DefaultUserName] = string(data)
+	if err := a.client.UpdateConfigMap(ctx, inst.GetNamespace(), cm); err != nil {
 		logger.Error(err, "update acl configMap failed", "target", client.ObjectKeyFromObject(cm))
 		return actor.RequeueWithError(err)
 	}
