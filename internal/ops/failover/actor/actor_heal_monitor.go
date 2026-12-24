@@ -299,6 +299,8 @@ func (a *actorHealMaster) candidatePicker(ctx context.Context, nodes []types.Val
 	// 1. new create instance, should select one node as master
 	// 2. sentinel is new created, should check who is the master, or how can do as a master
 
+	// A node that is stopping is left out, unless it alone has data: see below.
+	var stopping types.ValkeyNode
 	tmpNodes := nodes
 	nodes = nodes[0:0]
 	for _, node := range tmpNodes {
@@ -306,7 +308,13 @@ func (a *actorHealMaster) candidatePicker(ctx context.Context, nodes []types.Val
 			a.logger.Error(err, "failed to refresh node", "node", node.GetName())
 			continue
 		}
-		if !node.IsReady() || node.Config()["replica-priority"] == "0" {
+		if !node.IsReady() {
+			continue
+		}
+		if node.Config()["replica-priority"] == "0" {
+			if node.Info().Dbsize > 0 && (stopping == nil || node.Info().Dbsize > stopping.Info().Dbsize) {
+				stopping = node
+			}
 			continue
 		}
 		nodes = append(nodes, node)
@@ -393,6 +401,12 @@ func (a *actorHealMaster) candidatePicker(ctx context.Context, nodes []types.Val
 			}
 		}
 		return readyNodes[0]
+	}
+
+	// No node that stays has data. If one that is stopping has, the others get it from that one:
+	// with a node without data as the primary, the node with data would be made its replica.
+	if stopping != nil {
+		return stopping
 	}
 
 	// selected uptime longest node as master

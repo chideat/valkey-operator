@@ -53,6 +53,8 @@ type FakeValkeyNode struct {
 	port         int
 	role         core.NodeRole
 	replicaOfErr error
+	config       map[string]string
+	info         vkcli.NodeInfo
 }
 
 var _ types.ValkeyNode = (*FakeValkeyNode)(nil)
@@ -65,6 +67,18 @@ func NewFakeValkeyNode(name, ip string, port int, role core.NodeRole) *FakeValke
 		port:       port,
 		role:       role,
 	}
+}
+
+// WithInfo sets what Info returns, such as the dbsize and the uptime.
+func (m *FakeValkeyNode) WithInfo(info vkcli.NodeInfo) *FakeValkeyNode {
+	m.info = info
+	return m
+}
+
+// WithConfig sets what Config returns, such as the replica-priority.
+func (m *FakeValkeyNode) WithConfig(config map[string]string) *FakeValkeyNode {
+	m.config = config
+	return m
 }
 
 // WithReplicaOfErr makes ReplicaOf return the given error.
@@ -88,7 +102,7 @@ func (m *FakeValkeyNode) CurrentVersion() version.ValkeyVersion           { retu
 func (m *FakeValkeyNode) IsACLApplied() bool                              { return true }
 func (m *FakeValkeyNode) Role() core.NodeRole                             { return m.role }
 func (m *FakeValkeyNode) Slots() *slot.Slots                              { return nil }
-func (m *FakeValkeyNode) Config() map[string]string                       { return nil }
+func (m *FakeValkeyNode) Config() map[string]string                       { return m.config }
 func (m *FakeValkeyNode) ConfigedMasterIP() string                        { return "" }
 func (m *FakeValkeyNode) ConfigedMasterPort() string                      { return "" }
 func (m *FakeValkeyNode) Setup(ctx context.Context, margs ...[]any) error { return nil }
@@ -101,7 +115,7 @@ func (m *FakeValkeyNode) SetACLUser(ctx context.Context, username string, passwo
 func (m *FakeValkeyNode) Query(ctx context.Context, cmd string, args ...any) (any, error) {
 	return nil, nil
 }
-func (m *FakeValkeyNode) Info() vkcli.NodeInfo                     { return vkcli.NodeInfo{} }
+func (m *FakeValkeyNode) Info() vkcli.NodeInfo                     { return m.info }
 func (m *FakeValkeyNode) ClusterInfo() vkcli.ClusterNodeInfo       { return vkcli.ClusterNodeInfo{} }
 func (m *FakeValkeyNode) IPort() int                               { return m.port }
 func (m *FakeValkeyNode) InternalIPort() int                       { return m.port }

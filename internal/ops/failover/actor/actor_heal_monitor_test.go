@@ -20,11 +20,14 @@ import (
 	"context"
 	"testing"
 
+	"github.com/chideat/valkey-operator/api/core"
 	ops "github.com/chideat/valkey-operator/internal/ops/failover"
+	"github.com/chideat/valkey-operator/internal/testutil"
 	"github.com/chideat/valkey-operator/internal/valkey/failover/monitor"
 	"github.com/chideat/valkey-operator/pkg/types"
 	vkcli "github.com/chideat/valkey-operator/pkg/valkey"
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
 )
 
 // fakeHealNode is a minimal ValkeyNode. The no-candidate path only exercises IsReady/Refresh
@@ -88,6 +91,48 @@ func TestHealMonitorEnsuresResourcesWhenNoCandidate(t *testing.T) {
 			if got := res.NextCommand(); got != ops.CommandEnsureResource {
 				t.Fatalf("Do() command = %v, want CommandEnsureResource", got)
 			}
+		})
+	}
+}
+
+// A node whose preStop hook has set replica-priority 0 is stopping, and the picker leaves it
+// out. With a node without data as the only other choice it registered that one, and the
+// operator then made the stopping node, which had all the data, its replica.
+func TestCandidatePickerTakesAStoppingNodeWhenItAloneHasData(t *testing.T) {
+	node := func(name string, role core.NodeRole, dbsize int64, priority string) *testutil.FakeValkeyNode {
+		return testutil.NewFakeValkeyNode(name, "10.0.0.1", 6379, role).
+			WithInfo(vkcli.NodeInfo{Dbsize: dbsize, UptimeInSeconds: 60}).
+			WithConfig(map[string]string{"replica-priority": priority})
+	}
+	tests := []struct {
+		name  string
+		nodes []types.ValkeyNode
+		want  string
+	}{
+		{name: "the stopping primary when the other node has no data",
+			nodes: []types.ValkeyNode{node("empty", core.NodeRoleMaster, 0, "101"), node("stopping", core.NodeRoleMaster, 1000, "0")},
+			want:  "stopping"},
+		{name: "the stopping node with the most data",
+			nodes: []types.ValkeyNode{node("empty", core.NodeRoleMaster, 0, "101"), node("less", core.NodeRoleMaster, 10, "0"), node("more", core.NodeRoleReplica, 1000, "0")},
+			want:  "more"},
+		{name: "the node that stays when it has data too",
+			nodes: []types.ValkeyNode{node("stays", core.NodeRoleReplica, 10, "101"), node("stopping", core.NodeRoleMaster, 1000, "0")},
+			want:  "stays"},
+		{name: "the node that stays when no node has data",
+			nodes: []types.ValkeyNode{node("stays", core.NodeRoleMaster, 0, "101"), node("stopping", core.NodeRoleMaster, 0, "0")},
+			want:  "stays"},
+		{name: "no node when only a stopping one is there",
+			nodes: []types.ValkeyNode{node("stopping", core.NodeRoleMaster, 1000, "0")},
+			want:  "<nil>"},
+	}
+	a := &actorHealMaster{logger: logr.Discard()}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name := "<nil>"
+			if got := a.candidatePicker(context.Background(), tt.nodes); got != nil {
+				name = got.GetName()
+			}
+			assert.Equal(t, tt.want, name)
 		})
 	}
 }
