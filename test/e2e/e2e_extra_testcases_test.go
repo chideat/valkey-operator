@@ -26,7 +26,9 @@ import (
 	"github.com/chideat/valkey-operator/api/core"
 	rdsv1alpha1 "github.com/chideat/valkey-operator/api/rds/v1alpha1"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
+	"github.com/chideat/valkey-operator/internal/util"
 	security "github.com/chideat/valkey-operator/pkg/security/password"
+	"github.com/chideat/valkey-operator/pkg/types/user"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -681,6 +683,60 @@ func init() {
 						Expect(err).To(Succeed())
 						defer c.Close()
 						Expect(c.Do(ctx, c.B().Ping().Build()).Error()).To(Succeed())
+					},
+				},
+				{
+					// The ACL of the two kinds of node is not the same. A sentinel has few of the
+					// commands of a data node and refuses a rule that names any other, and with one
+					// in its ACL file it does not even start.
+					Name:   "sentinel takes the users of its own ACL ConfigMap only",
+					Labels: []string{"failover", "auth", "sentinel-acl"},
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						checkSentinelACLUsers(ctx, inst, "")
+
+						dataUsers := instanceACLUsers(ctx, inst, core.ValkeyFailover)
+						Expect(dataUsers).To(HaveKey(user.DefaultOperatorUserName))
+						Expect(instanceACLUsers(ctx, inst, core.ValkeySentinel)).NotTo(HaveKey(user.DefaultOperatorUserName))
+						Expect(tryACLRules(ctx, inst, dataUsers[user.DefaultOperatorUserName])).To(MatchError(ContainSubstring("Unknown command")))
+					},
+				},
+				{
+					// From one password to none, and from none to another. The sentinel nodes take
+					// it one after another, and in between the operator and the data pods have to
+					// get on with both kinds. The operator restarts the data pods at the same time,
+					// so the primary stops while the sentinel nodes differ. It still has to hand
+					// over, or an instance without storage, as this one is by default, loses its data.
+					Name:    "changing the sentinel password keeps the data",
+					Labels:  []string{"failover", "auth", "sentinel-password"},
+					Timeout: 30 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+
+						By("removing the password")
+						generated := inst.Spec.Sentinel.Access.DefaultPasswordSecret
+						nameSentinelPassword(ctx, inst, "")
+						waitSentinelPassword(ctx, inst)
+						waitInstanceStatusReady(ctx, inst, time.Minute*5)
+						checkSentinelACLUsers(ctx, inst, generated)
+
+						By("setting a first password")
+						secret := &corev1.Secret{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:            fmt.Sprintf("%s-sentinel-password", inst.GetName()),
+								Namespace:       inst.GetNamespace(),
+								OwnerReferences: util.BuildOwnerReferences(inst),
+							},
+							Data: map[string][]byte{"password": []byte(valkeyDefaultSenPassword)},
+						}
+						Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+						nameSentinelPassword(ctx, inst, secret.GetName())
+						waitSentinelPassword(ctx, inst)
+						waitInstanceStatusReady(ctx, inst, time.Minute*5)
+						checkSentinelACLUsers(ctx, inst, "")
+
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
 					},
 				},
 				{
