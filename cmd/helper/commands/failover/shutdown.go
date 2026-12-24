@@ -254,6 +254,22 @@ func doFailover(ctx context.Context, nodes []string, name string, senAuthInfo *v
 	return ErrFailoverRetry
 }
 
+// holdsOnlyCopy tells whether the node is a primary with data that no replica has: none is
+// connected, or none has finished its sync, which is state=online in the replication section
+// of INFO. A failover would then promote a node without that data, and so would the exit of
+// this node.
+func holdsOnlyCopy(info *valkey.NodeInfo, replication string) bool {
+	if info == nil || info.Role != "master" || info.Dbsize == 0 {
+		return false
+	}
+	for _, line := range strings.Split(replication, "\n") {
+		if strings.HasPrefix(line, "slave") && strings.Contains(line, "state=online") {
+			return false
+		}
+	}
+	return true
+}
+
 // Shutdown shutdown the node and do failover before complete shutdown.
 func Shutdown(ctx context.Context, c *cli.Context, client *kubernetes.Clientset, logger logr.Logger) error {
 	var (
@@ -337,6 +353,18 @@ func Shutdown(ctx context.Context, c *cli.Context, client *kubernetes.Clientset,
 			logger.Info("do failover", "sentinelNodes", sentinelNodes, "serveAddresses", serveAddresses)
 			noSentinelRetry := 0
 			for {
+				// The node waits for a replica that has its data, also when no sentinel node is
+				// usable: the operator binds a node without data to it, and the kubelet ends the
+				// wait with the grace period.
+				if info, err := valkeyClient.Info(ctx); err == nil {
+					replication, _ := valkey.String(valkeyClient.Do(ctx, "INFO", "replication"))
+					if holdsOnlyCopy(info, replication) {
+						logger.Info("no replica has the data of this node, wait for one before the failover, retry in 10s")
+						time.Sleep(time.Second * 10)
+						continue
+					}
+				}
+
 				if err := doFailover(ctx, sentinelNodes, name, senAuthInfo, serveAddresses, logger); err != nil {
 					if err == ErrFailoverAbort {
 						logger.Error(err, "failover aborted")
