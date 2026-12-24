@@ -135,7 +135,9 @@ func (us Users) GetDefaultUser() *core.User {
 	return nil
 }
 
-// Encode
+// Encode returns the users as the data of an ACL ConfigMap. With patch, every user also gets the
+// commands that a cluster client needs. That is for the data nodes only: a sentinel does not have
+// these commands and refuses a rule that names one.
 func (us Users) Encode(patch bool) map[string]string {
 	ret := map[string]string{}
 	for _, u := range us {
@@ -172,7 +174,8 @@ func (us Users) IsChanged(n Users) bool {
 	return false
 }
 
-// NewOperatorUser
+// NewOperatorUser returns the account the operator has on the data nodes. A sentinel refuses its
+// rule, because it does not have the command keys.
 func NewOperatorUser(secret *v1.Secret) (*user.User, error) {
 	rule := user.Rule{
 		Categories:         []string{"all"},
