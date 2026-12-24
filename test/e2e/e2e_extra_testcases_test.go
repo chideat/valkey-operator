@@ -702,6 +702,48 @@ func init() {
 					},
 				},
 				{
+					// The order of a roll, by hand and while no sentinel node is there: the replica is
+					// restarted, and once it is ready the primary is stopped, the ordinary way and with
+					// its preStop hook. The restarted pod cannot ask the sentinel nodes for the primary.
+					// The other pod has all the data until it is stopped, so whatever the instance does
+					// about it, the data has to be there afterwards. It runs last, because a failure
+					// leaves the instance without its data.
+					Name:    "restarting the data pods without the sentinel nodes keeps the data",
+					Labels:  []string{"failover", "sentinel-outage"},
+					Timeout: 40 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						primary, replica := getSentinelReplicaInfo(ctx, inst)
+						Expect(primary).NotTo(BeEmpty())
+						Expect(replica).NotTo(BeEmpty())
+
+						By("keeping the sentinel nodes away")
+						back := keepSentinelPodsAway(ctx, inst)
+						defer back()
+
+						By("restarting the replica")
+						killPod(ctx, testNamespace, replica)
+						if !waitPodReady(ctx, replica, time.Minute*4) {
+							// a pod that waits for the sentinel nodes is not ready, and a roll would
+							// not go on to the primary before it is
+							By("letting the sentinel nodes come back, for the replica is not ready without them")
+							back()
+							Expect(waitPodReady(ctx, replica, time.Minute*10)).To(BeTrue())
+						}
+
+						By("stopping the primary, as a roll does once the other pod is ready")
+						Expect(k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: primary, Namespace: testNamespace}})).To(Succeed())
+						time.Sleep(time.Second * 15)
+
+						By("letting the sentinel nodes come back")
+						back()
+						time.Sleep(time.Minute)
+						waitInstanceStatusReady(ctx, inst, time.Minute*15)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+					},
+				},
+				{
 					Name:   "delete failover extra instance",
 					Labels: []string{"failover", "delete"},
 					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
