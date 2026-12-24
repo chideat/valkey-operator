@@ -118,3 +118,35 @@ func Test_shutdownNode(t *testing.T) {
 		})
 	}
 }
+
+// A stopping primary asked for a failover, or gave up and left, while no replica had its data.
+func Test_holdsOnlyCopy(t *testing.T) {
+	const online = "role:master\r\nconnected_slaves:1\r\nslave0:ip=10.0.0.2,port=6379,state=online,offset=1420,lag=0,type=replica\r\n"
+	tests := []struct {
+		name        string
+		info        *valkey.NodeInfo
+		replication string
+		want        bool
+	}{
+		{name: "a primary with data and no replica", info: &valkey.NodeInfo{Role: "master", Dbsize: 1000},
+			replication: "role:master\r\nconnected_slaves:0\r\n", want: true},
+		{name: "a primary with data whose replica is still loading it", info: &valkey.NodeInfo{Role: "master", Dbsize: 1000, ConnectedReplicas: 1},
+			replication: "role:master\r\nconnected_slaves:1\r\nslave0:ip=10.0.0.2,port=6379,state=wait_bgsave,offset=0,lag=0,type=replica\r\n", want: true},
+		{name: "a primary with data and a replica that has it", info: &valkey.NodeInfo{Role: "master", Dbsize: 1000, ConnectedReplicas: 1},
+			replication: online},
+		{name: "a primary with data and two replicas, one of which has it", info: &valkey.NodeInfo{Role: "master", Dbsize: 1000, ConnectedReplicas: 2},
+			replication: "role:master\r\nconnected_slaves:2\r\nslave0:ip=10.0.0.2,port=6379,state=send_bulk,offset=0,lag=0\r\nslave1:ip=10.0.0.3,port=6379,state=online,offset=1420,lag=1\r\n"},
+		{name: "a primary without data", info: &valkey.NodeInfo{Role: "master"},
+			replication: "role:master\r\nconnected_slaves:0\r\n"},
+		{name: "a replica", info: &valkey.NodeInfo{Role: "slave", Dbsize: 1000},
+			replication: "role:slave\r\nmaster_host:10.0.0.1\r\n"},
+		{name: "no info", info: nil, replication: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := holdsOnlyCopy(tt.info, tt.replication); got != tt.want {
+				t.Errorf("holdsOnlyCopy() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
