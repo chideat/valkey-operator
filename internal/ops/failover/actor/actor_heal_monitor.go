@@ -280,6 +280,22 @@ func (a *actorHealMaster) Do(ctx context.Context, val types.Instance) *actor.Act
 					continue
 				}
 
+				if node.Role() == core.NodeRoleMaster && node.Info().Dbsize > 0 && masterCandidate.Info().Dbsize == 0 {
+					// Two primaries, and the one the monitor knows has no data. As its replica the
+					// other one would load an empty data set, and its data may be the only copy. The
+					// monitor follows the data instead: the node is registered, and the primary
+					// without data is bound to it in a later pass. A replica is bound as before: its
+					// primary may have been emptied on purpose, and then its own data has to go too.
+					logger.Info("node with data is not link to the master without data, register it instead", "node", node.GetName(), "current master", masterAddr)
+					if err := instMonitor.Monitor(ctx, node); err != nil {
+						logger.Error(err, "failed to init sentinel")
+						return actor.RequeueWithError(err)
+					}
+					addr := net.JoinHostPort(node.DefaultIP().String(), strconv.Itoa(node.Port()))
+					inst.SendEventf(corev1.EventTypeWarning, config.EventSetupMaster, "setup sentinels with master %s", addr)
+					return actor.Requeue()
+				}
+
 				logger.Info("node is not link to master", "node", node.GetName(), "current listening", bindedMasterAddr, "current master", masterAddr)
 				if err := node.ReplicaOf(ctx, monitorMaster.IP, monitorMaster.Port); err != nil {
 					logger.Error(err, "failed to rebind replica, rejoin in next reconcile")
