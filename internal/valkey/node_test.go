@@ -68,6 +68,38 @@ func newServedNode(t *testing.T, s *miniredis.Miniredis, pw string) *ValkeyNode 
 	}
 }
 
+// A node that does not have the new password yet is reached as the local user, the one its
+// pod runs with. That holds for a node without any password too, which answers AUTH with an
+// error of its own instead of refusing the password.
+func TestValkeyNode_getValkeyConnect_PasswordFallback(t *testing.T) {
+	tests := []struct {
+		name    string
+		running string // the password the node runs with, none if empty
+	}{
+		{name: "the node has no password"},
+		{name: "the node has another password", running: "old"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := miniredis.RunT(t)
+			s.RequireAuth(tt.running)
+
+			n := newServedNode(t, s, "new")
+			n.newUser = &user.User{Name: user.DefaultUserName, Password: n.localUser.Password}
+			n.localUser = &user.User{Name: user.DefaultUserName}
+			if tt.running != "" {
+				n.localUser.Password = newServedNode(t, s, tt.running).localUser.Password
+			}
+
+			cli, err := n.getValkeyConnect(context.Background(), n)
+			if err != nil {
+				t.Fatalf("getValkeyConnect() error = %v, want none", err)
+			}
+			_ = cli.Close()
+		})
+	}
+}
+
 // Setup runs every command it is given and must return the error of each that failed. It
 // returned only the last command's error, so the update-config actors took a refused
 // CONFIG SET followed by an accepted one as applied: the refused value stayed in the
