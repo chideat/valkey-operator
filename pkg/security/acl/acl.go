@@ -98,7 +98,8 @@ func LoadACLUsers(ctx context.Context, clientset kubernetes.ClientSet, cm *corev
 	return users, nil
 }
 
-// ApplyUsersToConfigMap writes the given users into the ACL ConfigMap named by namespace/name.
+// ApplyUsersToConfigMap writes the given users into the ACL ConfigMap named by namespace/name. It
+// is for the data nodes only, because it patches the users, see types.Users.Encode.
 //
 // The object is re-read on every attempt and only the caller's own entries are set, so entries
 // owned by another writer — the custom accounts the User controller manages — are carried over
