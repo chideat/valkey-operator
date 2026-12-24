@@ -141,6 +141,82 @@ func dialSentinelNode(ctx context.Context, inst *rdsv1alpha1.Valkey, node core.V
 	return valkey.NewClient(options)
 }
 
+// keepSentinelPodsAway deletes the sentinel pods of a failover instance, and every new one the
+// StatefulSet makes, until the function it returns is called: an outage of all sentinel nodes.
+// It returns once none of them answers any more.
+func keepSentinelPodsAway(ctx context.Context, inst *rdsv1alpha1.Valkey) (back func()) {
+	var senInst v1alpha1.Sentinel
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), &senInst)).To(Succeed())
+	Expect(senInst.Status.Nodes).NotTo(BeEmpty())
+	var addrs []string
+	for _, node := range senInst.Status.Nodes {
+		addrs = append(addrs, net.JoinHostPort(node.IP, node.Port))
+	}
+
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			var pods corev1.PodList
+			if err := k8sClient.List(ctx, &pods, client.InNamespace(inst.GetNamespace()),
+				client.MatchingLabels(sentinelbuilder.GenerateSelectorLabels(inst.GetName()))); err == nil {
+				for i := range pods.Items {
+					if pods.Items[i].DeletionTimestamp == nil {
+						_ = k8sClient.Delete(ctx, &pods.Items[i], client.GracePeriodSeconds(0))
+					}
+				}
+			}
+			select {
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			// a new pod cannot answer this soon: its init container runs first
+			case <-time.After(time.Second * 3):
+			}
+		}
+	}()
+	var once bool
+	back = func() {
+		if !once {
+			once = true
+			close(stop)
+			<-done
+		}
+	}
+
+	// a deleted pod goes on answering for a while
+	quiet := 0
+	Eventually(func() int {
+		for _, addr := range addrs {
+			if conn, err := net.DialTimeout("tcp", addr, time.Second*2); err == nil {
+				_ = conn.Close()
+				quiet = 0
+				return quiet
+			}
+		}
+		quiet += 1
+		return quiet
+	}).WithTimeout(time.Minute * 3).WithPolling(time.Second * 2).Should(BeNumerically(">=", 5))
+	return back
+}
+
+// waitPodReady waits until the pod of that name is ready, and tells whether it was in time.
+func waitPodReady(ctx context.Context, name string, timeout time.Duration) bool {
+	for end := time.Now().Add(timeout); time.Now().Before(end); time.Sleep(time.Second * 2) {
+		var pod corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &pod); err != nil || pod.DeletionTimestamp != nil {
+			continue
+		}
+		for _, cond := range pod.Status.Conditions {
+			if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func deleteInstance(ctx context.Context, inst *rdsv1alpha1.Valkey) {
 	if inst.Spec.Storage != nil && inst.Spec.Storage.StorageClassName != nil {
 		By("update instance with delete pvc")
