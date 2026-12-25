@@ -104,6 +104,43 @@ func createInstanceUser(ctx context.Context, inst *rdsv1alpha1.Valkey, username,
 	}).WithTimeout(time.Minute * 5).WithPolling(time.Second * 10).Should(BeTrue())
 }
 
+// sentinelPassword returns the password the sentinel nodes of a failover instance
+// require, or "" when they require none.
+func sentinelPassword(ctx context.Context, inst *rdsv1alpha1.Valkey) (string, error) {
+	if inst.Spec.Sentinel == nil || inst.Spec.Sentinel.Access.DefaultPasswordSecret == "" {
+		return "", nil
+	}
+	var secret corev1.Secret
+	if err := k8sClient.Get(ctx, client.ObjectKey{
+		Namespace: inst.GetNamespace(),
+		Name:      inst.Spec.Sentinel.Access.DefaultPasswordSecret,
+	}, &secret); err != nil {
+		return "", err
+	}
+	return string(secret.Data["password"]), nil
+}
+
+// dialSentinelNode connects to the given sentinel node of a failover instance.
+func dialSentinelNode(ctx context.Context, inst *rdsv1alpha1.Valkey, node core.ValkeyNode, password string) (valkey.Client, error) {
+	options := valkey.ClientOption{
+		InitAddress:       []string{net.JoinHostPort(node.IP, node.Port)},
+		Password:          password,
+		ClientName:        "e2e-tests",
+		DisableCache:      true,
+		ForceSingleClient: true,
+	}
+	if inst.Spec.Access.EnableTLS {
+		tlsSecret, err := getInstanceTLSSecret(ctx, inst)
+		if err != nil {
+			return nil, err
+		}
+		if options.TLSConfig, err = util.LoadCertConfigFromSecret(tlsSecret); err != nil {
+			return nil, fmt.Errorf("load tls config for %s failed: %w", inst.GetName(), err)
+		}
+	}
+	return valkey.NewClient(options)
+}
+
 func deleteInstance(ctx context.Context, inst *rdsv1alpha1.Valkey) {
 	if inst.Spec.Storage != nil && inst.Spec.Storage.StorageClassName != nil {
 		By("update instance with delete pvc")
