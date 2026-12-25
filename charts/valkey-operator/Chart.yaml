@@ -3,7 +3,7 @@ name: valkey-operator
 description: A Helm chart for deploying the Valkey Operator on Kubernetes
 type: application
 version: 2.1.1
-appVersion: "v2.1.2-rc.202612230714.1e07d89"
+appVersion: "v2.1.2-rc.202612250930.67d4b5d"
 keywords:
   - valkey
   - redis
