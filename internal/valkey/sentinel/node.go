@@ -251,7 +251,7 @@ func (n *ValkeySentinelNode) getConnect(ctx context.Context, node *ValkeySentine
 		if user == nil {
 			continue
 		}
-		vkcli := vkcli.NewValkeyClient(addr, vkcli.AuthConfig{
+		cli := vkcli.NewValkeyClient(addr, vkcli.AuthConfig{
 			Username:  user.Name,
 			Password:  user.Password.String(),
 			TLSConfig: node.tlsConfig,
@@ -260,18 +260,14 @@ func (n *ValkeySentinelNode) getConnect(ctx context.Context, node *ValkeySentine
 		nctx, cancel := context.WithTimeout(ctx, time.Second*10)
 		defer cancel()
 
-		if err = vkcli.Ping(nctx); err != nil {
-			if strings.Contains(err.Error(), "NOAUTH Authentication required") ||
-				strings.Contains(err.Error(), "invalid password") ||
-				strings.Contains(err.Error(), "Client sent AUTH, but no password is set") ||
-				strings.Contains(err.Error(), "called without any password configured") ||
-				strings.Contains(err.Error(), "invalid username-password pair") {
+		if err = cli.Ping(nctx); err != nil {
+			if vkcli.IsAuthRefused(err) {
 				continue
 			}
 			logger.Error(err, "check connection to node failed", "address", addr)
 			return nil, err
 		}
-		return vkcli, nil
+		return cli, nil
 	}
 	if err == nil {
 		err = fmt.Errorf("no usable account to connect to node")
