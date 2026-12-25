@@ -48,11 +48,17 @@ if [ "$MONITOR_POLICY" = "sentinel" ]; then
     wait $!
     code=$?
     # 3 is sentinel.ExitCodeNoPrimary: another data node has the data and none is the master.
-    # Started now, this node would be a master without that data, so the container ends here
-    # and the lookup runs again when it restarts.
+    # Started now, this node would be a master without that data. The startup probe will end this
+    # container, and the lookup goes on in the next one. The container must not end by itself: the
+    # kubelet sets its count of failed probes back only when the probe has ended a container. The
+    # next one would have what is left of the time, and could be ended when it has just found the
+    # master and loaded the data.
     if [ $code -eq 3 ]; then
         echo "## a data node has the data and none is the master, not starting as one"
-        exit 1
+        while :; do
+            sleep 60 &
+            wait $!
+        done
     fi
     addr=$(cat "$MASTER_ADDR_FILE")
     if [ $code -eq 0 ] && [ -n "$addr" ]; then

@@ -217,6 +217,21 @@ func waitPodReady(ctx context.Context, name string, timeout time.Duration) bool 
 	return false
 }
 
+// serverContainerLasted returns how long the server container of the data pod of that name had run
+// when it ended the last time, or 0 if it has not ended yet.
+func serverContainerLasted(ctx context.Context, name string) (time.Duration, error) {
+	var pod corev1.Pod
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &pod); err != nil {
+		return 0, err
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		if ended := status.LastTerminationState.Terminated; status.Name == builder.ServerContainerName && ended != nil {
+			return ended.FinishedAt.Sub(ended.StartedAt.Time), nil
+		}
+	}
+	return 0, nil
+}
+
 // waitServerContainerRunning waits until the server container of the data pod of that name runs.
 // The start script comes first in it, so the server need not be up yet.
 func waitServerContainerRunning(ctx context.Context, name string) {

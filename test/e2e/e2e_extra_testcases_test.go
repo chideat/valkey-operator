@@ -718,6 +718,13 @@ func init() {
 						// the replica needs a moment to find it and to load its data set.
 						if waitPodReady(ctx, primary, time.Minute*3) {
 							time.Sleep(time.Second * 30)
+						} else {
+							// It waits for the replica to become the primary. Its container has to last
+							// until the startup probe ends it, after 120 seconds at the earliest. One that
+							// ends by itself leaves the next one only the rest of that time.
+							Eventually(func() (time.Duration, error) {
+								return serverContainerLasted(ctx, primary)
+							}).WithTimeout(time.Minute * 3).WithPolling(time.Second * 5).Should(BeNumerically(">=", time.Second*110))
 						}
 
 						By("letting the sentinel nodes come back")
