@@ -42,9 +42,9 @@ const (
 	rdbFileName = "dump.rdb"
 	aofDirName  = "appendonlydir"
 
-	// askDataNodesTimeout is the time the data nodes are asked for, after the time the sentinel
-	// nodes had.
-	askDataNodesTimeout = 10 * time.Second
+	// AskDataNodesTimeout is the time the data nodes are asked for, after the time the sentinel
+	// nodes had. Both have to be over before the startup probe ends the container.
+	AskDataNodesTimeout = 10 * time.Second
 )
 
 // hasDataSet tells whether the directory holds a data set the server loads when it starts: an

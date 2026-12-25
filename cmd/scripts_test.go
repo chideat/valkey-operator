@@ -22,9 +22,17 @@ import (
 	"regexp"
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/chideat/valkey-operator/api/v1alpha1"
 	"github.com/chideat/valkey-operator/cmd/helper/commands/sentinel"
 	"github.com/chideat/valkey-operator/internal/builder"
+	"github.com/chideat/valkey-operator/internal/builder/failoverbuilder"
+	"github.com/chideat/valkey-operator/internal/testutil"
+	"github.com/chideat/valkey-operator/pkg/types"
+	"github.com/chideat/valkey-operator/pkg/types/user"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var tlsDirAssignment = regexp.MustCompile(`(?m)^TLS_DIR="([^"]*)"`)
@@ -96,5 +104,69 @@ func TestFailoverScriptEndsWhenAnotherNodeHasTheData(t *testing.T) {
 	if got, want := string(match[1]), strconv.Itoa(sentinel.ExitCodeNoPrimary); got != want {
 		t.Errorf("run_failover.sh ends on exit code %s, want %s: that is the code `sentinel failover` "+
 			"gives when another data node has the data and none is the primary", got, want)
+	}
+}
+
+var lookupTimeout = regexp.MustCompile(`(?m)^ *addr=\$\(/opt/valkey-helper sentinel failover .*--timeout ([0-9]+)\)$`)
+
+// sentinelMonitor is a failover monitor that reports the sentinel policy.
+type sentinelMonitor struct{ types.FailoverMonitor }
+
+func (sentinelMonitor) Policy() v1alpha1.FailoverPolicy { return v1alpha1.SentinelFailoverPolicy }
+
+// A data pod looks for the primary before it starts the server, and with sentinel nodes that do
+// not answer the lookup uses all of its time. The startup probe ends a container whose server
+// is not up in time. With a lookup of 120 seconds the server was up 5 to 9 seconds before that,
+// and a container that is ended after it has loaded the data starts as a primary with that copy.
+// The time of the lookup is in the script and the probe in the StatefulSet, with nothing
+// connecting them, so the longest a start can take is added up here and held to the probe.
+func TestFailoverScriptLookupEndsBeforeTheStartupProbe(t *testing.T) {
+	content, err := os.ReadFile("run_failover.sh")
+	if err != nil {
+		t.Fatalf("read run_failover.sh: %v", err)
+	}
+	match := lookupTimeout.FindSubmatch(content)
+	if match == nil {
+		t.Fatal("run_failover.sh does not give `sentinel failover` a timeout")
+	}
+	seconds, err := strconv.Atoi(string(match[1]))
+	if err != nil {
+		t.Fatalf("timeout of `sentinel failover`: %v", err)
+	}
+	// a connection attempt that is under way when the time is up runs to its end
+	const attempt = 5 * time.Second
+	longest := time.Duration(seconds)*time.Second + attempt + sentinel.AskDataNodesTimeout
+
+	inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{
+		ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"},
+		Spec:       v1alpha1.FailoverSpec{Image: "valkey/valkey:8.1", Replicas: 2},
+	}).WithMonitor(sentinelMonitor{}).WithUsers(&user.User{
+		Name:     user.DefaultOperatorUserName,
+		Role:     user.RoleOperator,
+		Password: &user.Password{SecretName: "failover-acl-demo-operator-secret"},
+	})
+	sts, err := failoverbuilder.GenerateStatefulSet(inst)
+	if err != nil {
+		t.Fatalf("generate the StatefulSet: %v", err)
+	}
+	var probe *corev1.Probe
+	for _, container := range sts.Spec.Template.Spec.Containers {
+		if container.Name == builder.ServerContainerName {
+			probe = container.StartupProbe
+		}
+	}
+	if probe == nil {
+		t.Fatal("the server container has no startup probe")
+	}
+	period := probe.PeriodSeconds
+	if period == 0 {
+		period = 10 // the default of the API
+	}
+	// the first probe comes after the initial delay, and the last failure ends the container
+	ends := time.Duration(probe.InitialDelaySeconds+(probe.FailureThreshold-1)*period) * time.Second
+
+	if longest >= ends {
+		t.Errorf("a start can take %s until the server is started, and the startup probe can end the container after %s",
+			longest, ends)
 	}
 }
