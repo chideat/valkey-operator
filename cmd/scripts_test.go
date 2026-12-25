@@ -20,8 +20,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"testing"
 
+	"github.com/chideat/valkey-operator/cmd/helper/commands/sentinel"
 	"github.com/chideat/valkey-operator/internal/builder"
 )
 
@@ -70,5 +72,29 @@ func TestEntrypointScriptsReadCertificatesFromTheMountedVolume(t *testing.T) {
 					builder.ValkeyTLSVolumeDefaultMountPath)
 			}
 		})
+	}
+}
+
+var noPrimaryExit = regexp.MustCompile(`(?m)^ *code=\$\?\n(?: *#.*\n)* *if \[ \$code -eq ([0-9]+) \]; then\n(?:.*\n)*? *exit 1\n *fi\n`)
+
+// A data pod that finds no primary starts as one. `sentinel failover` tells run_failover.sh
+// with an exit code of its own when that must not happen, because another data node has the
+// data and the pod has none of it. The number is agreed between a Go constant and the script
+// with nothing connecting them, and the script treats every other failure of the lookup as
+// "no primary, start as one": with a different number the pod starts, and the data is lost
+// as it was before.
+func TestFailoverScriptEndsWhenAnotherNodeHasTheData(t *testing.T) {
+	content, err := os.ReadFile("run_failover.sh")
+	if err != nil {
+		t.Fatalf("read run_failover.sh: %v", err)
+	}
+
+	match := noPrimaryExit.FindSubmatch(content)
+	if match == nil {
+		t.Fatal("run_failover.sh does not end on an exit code of `sentinel failover` before it starts the server")
+	}
+	if got, want := string(match[1]), strconv.Itoa(sentinel.ExitCodeNoPrimary); got != want {
+		t.Errorf("run_failover.sh ends on exit code %s, want %s: that is the code `sentinel failover` "+
+			"gives when another data node has the data and none is the primary", got, want)
 	}
 }

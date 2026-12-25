@@ -31,6 +31,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
+// ExitCodeNoPrimary is the exit code of `sentinel failover` for a data node that must not start:
+// another data node has the data, and none of them is the primary. run_failover.sh ends on it.
+const ExitCodeNoPrimary = 3
+
 const (
 	// dataDir is where a data node keeps its data set, under the names the server gives the
 	// files. A custom config can set neither the directory nor the names.
@@ -62,17 +66,31 @@ type dataNode struct {
 }
 
 // pickPrimary reads the answers of the running data nodes for a node that has no data set and
-// that the sentinel nodes named no primary. It returns the primary to follow: the one with the
-// most keys, or "" when none of them is a primary with keys. A primary without keys is not
+// that the sentinel nodes named no primary.
+//
+// addr is the primary to follow: the one with the most keys. A primary without keys is not
 // followed.
-func pickPrimary(nodes []dataNode) (addr string) {
+//
+// wait is set when no primary has keys but another node has. That node is a replica with the
+// data, and until it is made the primary this node cannot start: as a primary it would have
+// none of the data, and a replica that finds it at the address of its old primary loads that.
+//
+// With neither, no node that answered has data, and the node starts as a primary as before.
+func pickPrimary(nodes []dataNode) (addr string, wait bool) {
 	var keys int64
 	for _, node := range nodes {
-		if node.info != nil && node.info.Role == valkey.MasterRole && node.info.Dbsize > keys {
+		if node.info == nil || node.info.Dbsize == 0 {
+			continue
+		}
+		if node.info.Role != valkey.MasterRole {
+			wait = true
+			continue
+		}
+		if node.info.Dbsize > keys {
 			addr, keys = node.addr, node.info.Dbsize
 		}
 	}
-	return addr
+	return addr, addr == "" && wait
 }
 
 // siblingPodIPs returns the addresses of the other pods of the StatefulSet the pod belongs to.
@@ -139,16 +157,16 @@ func askDataNode(ctx context.Context, ip string, authInfo *valkey.AuthInfo) (*da
 // sentinel nodes named no primary, and returns what pickPrimary makes of their answers. A node
 // that does not answer says nothing: when none does, or the pods cannot be listed, the node
 // starts as a primary as before.
-func AskDataNodes(ctx context.Context, c *cli.Context, client kubernetes.Interface, logger logr.Logger) (addr string) {
+func AskDataNodes(ctx context.Context, c *cli.Context, client kubernetes.Interface, logger logr.Logger) (addr string, wait bool) {
 	authInfo, err := commands.LoadAuthInfo(c, ctx)
 	if err != nil {
 		logger.Error(err, "load valkey operator user info failed")
-		return ""
+		return "", false
 	}
 	ips, err := siblingPodIPs(ctx, client, c.String("namespace"), c.String("pod-name"))
 	if err != nil {
 		logger.Error(err, "list the other data pods failed")
-		return ""
+		return "", false
 	}
 
 	var nodes []dataNode
