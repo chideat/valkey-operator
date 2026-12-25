@@ -702,6 +702,39 @@ func init() {
 					},
 				},
 				{
+					// A data pod looks for the primary before it starts the server, and without the
+					// sentinel nodes that takes about a minute. A pod that was deleted in that time went on,
+					// started the server, and was gone only after its grace period of 300 seconds.
+					Name:    "a data pod that looks for the primary ends when it is deleted",
+					Labels:  []string{"failover", "sentinel-outage"},
+					Timeout: 30 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						_, replica := getSentinelReplicaInfo(ctx, inst)
+						Expect(replica).NotTo(BeEmpty())
+
+						By("keeping the sentinel nodes away")
+						back := keepSentinelPodsAway(ctx, inst)
+						defer back()
+
+						By("restarting the replica")
+						killPod(ctx, testNamespace, replica)
+						waitServerContainerRunning(ctx, replica)
+
+						By("deleting the new pod while it looks for the primary")
+						start := time.Now()
+						killPod(ctx, testNamespace, replica)
+						Expect(time.Since(start)).To(BeNumerically("<", 2*time.Minute))
+
+						By("letting the sentinel nodes come back")
+						back()
+						time.Sleep(time.Minute)
+						waitInstanceStatusReady(ctx, inst, time.Minute*15)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+					},
+				},
+				{
 					// The order of a roll, by hand and while no sentinel node is there: the replica is
 					// restarted, and once it is ready the primary is stopped, the ordinary way and with
 					// its preStop hook. The restarted pod cannot ask the sentinel nodes for the primary.

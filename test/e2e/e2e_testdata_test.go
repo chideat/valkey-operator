@@ -279,6 +279,23 @@ func waitPodReady(ctx context.Context, name string, timeout time.Duration) bool 
 	return false
 }
 
+// waitServerContainerRunning waits until the server container of the data pod of that name runs.
+// The start script comes first in it, so the server need not be up yet.
+func waitServerContainerRunning(ctx context.Context, name string) {
+	Eventually(func() bool {
+		var pod corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &pod); err != nil || pod.DeletionTimestamp != nil {
+			return false
+		}
+		for _, status := range pod.Status.ContainerStatuses {
+			if status.Name == builder.ServerContainerName {
+				return status.State.Running != nil
+			}
+		}
+		return false
+	}).WithTimeout(time.Minute * 3).WithPolling(time.Second).Should(BeTrue())
+}
+
 func deleteInstance(ctx context.Context, inst *rdsv1alpha1.Valkey) {
 	if inst.Spec.Storage != nil && inst.Spec.Storage.StorageClassName != nil {
 		By("update instance with delete pvc")

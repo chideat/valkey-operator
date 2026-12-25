@@ -17,10 +17,16 @@ limitations under the License.
 package main
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -83,31 +89,149 @@ func TestEntrypointScriptsReadCertificatesFromTheMountedVolume(t *testing.T) {
 	}
 }
 
-var noPrimaryExit = regexp.MustCompile(`(?m)^ *code=\$\?\n(?: *#.*\n)* *if \[ \$code -eq ([0-9]+) \]; then\n(?:.*\n)*? *exit 1\n *fi\n`)
+// startFailoverScript starts run_failover.sh the way a data pod does, with the files of the
+// container in a directory of its own. helper is shell code that stands in for valkey-helper.
+// valkey-server does nothing but keep the config it was started with, as started.conf.
+func startFailoverScript(t *testing.T, helper string, env ...string) (dir string, cmd *exec.Cmd) {
+	t.Helper()
+	dir = t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-// A data pod that finds no primary starts as one. `sentinel failover` tells run_failover.sh
-// with an exit code of its own when that must not happen, because another data node has the
-// data and the pod has none of it. The number is agreed between a Go constant and the script
-// with nothing connecting them, and the script treats every other failure of the lookup as
-// "no primary, start as one": with a different number the pod starts, and the data is lost
-// as it was before.
-func TestFailoverScriptEndsWhenAnotherNodeHasTheData(t *testing.T) {
-	content, err := os.ReadFile("run_failover.sh")
+	script, err := os.ReadFile("run_failover.sh")
 	if err != nil {
 		t.Fatalf("read run_failover.sh: %v", err)
 	}
-
-	match := noPrimaryExit.FindSubmatch(content)
-	if match == nil {
-		t.Fatal("run_failover.sh does not end on an exit code of `sentinel failover` before it starts the server")
+	var paths []string
+	for _, name := range []string{"/opt/", "/etc/", "/tmp/", "/data/", "/account/"} {
+		paths = append(paths, name, dir+name)
 	}
-	if got, want := string(match[1]), strconv.Itoa(sentinel.ExitCodeNoPrimary); got != want {
-		t.Errorf("run_failover.sh ends on exit code %s, want %s: that is the code `sentinel failover` "+
-			"gives when another data node has the data and none is the primary", got, want)
+	write("run_failover.sh", strings.NewReplacer(paths...).Replace(string(script)))
+	write("opt/valkey-helper", "#!/bin/sh\n"+helper+"\n")
+	write("bin/valkey-server", "#!/bin/sh\ncp \"$1\" \""+dir+"/started.conf\"\n")
+	write("etc/valkey/valkey.conf", "maxmemory 0\n")
+	// /tmp outlives a container that is started again in its pod
+	write("tmp/master.addr", "10.0.0.99:6379\n")
+	write("output", "")
+
+	output, err := os.OpenFile(filepath.Join(dir, "output"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command("sh", filepath.Join(dir, "run_failover.sh"))
+	cmd.Env = append(os.Environ(), "PATH="+dir+"/bin:"+os.Getenv("PATH"), "MONITOR_POLICY=sentinel",
+		"POD_NAME=rfr-demo-0", "POD_IP=10.0.0.9", "POD_IPS=10.0.0.9", "ACL_CONFIGMAP_NAME=")
+	cmd.Env = append(cmd.Env, env...)
+	cmd.Stdout, cmd.Stderr = output, output
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the script: %v", err)
+	}
+	t.Cleanup(func() {
+		// in a container everything ends with its first process, here a helper may be left
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = output.Close()
+		if content, err := os.ReadFile(filepath.Join(dir, "output")); err == nil && t.Failed() {
+			t.Logf("output of the script:\n%s", content)
+		}
+	})
+	return dir, cmd
+}
+
+// What the script makes of the answer of `sentinel failover`. The exit code for "another data
+// node has the data and none is the primary" is agreed between a Go constant and the script. The
+// script takes every other failure of the lookup for "no primary, start as one": with a different
+// number the pod would start, and the data would be lost as it was before.
+func TestFailoverScriptAfterTheLookup(t *testing.T) {
+	tests := []struct {
+		name        string
+		helper      string
+		wantReplica string
+		wantExit    int
+	}{
+		{name: "follows the primary that was found", helper: "echo 10.0.0.1:6379", wantReplica: "slaveof 10.0.0.1 6379"},
+		{name: "follows a primary with an IPv6 address", helper: "echo '[fd00::1]:6379'", wantReplica: "slaveof fd00::1 6379"},
+		{name: "starts as a primary when none was found", helper: "exit 1"},
+		{name: "starts as a primary when the lookup failed after it had named one", helper: "echo 10.0.0.1:6379; exit 1"},
+		{name: "starts as a primary when the lookup named none", helper: "exit 0"},
+		{name: "ends when another node has the data and none is the primary",
+			helper: fmt.Sprintf("exit %d", sentinel.ExitCodeNoPrimary), wantExit: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, cmd := startFailoverScript(t, tt.helper)
+			_ = cmd.Wait()
+			if got := cmd.ProcessState.ExitCode(); got != tt.wantExit {
+				t.Errorf("exit code %d, want %d", got, tt.wantExit)
+			}
+
+			conf, err := os.ReadFile(filepath.Join(dir, "started.conf"))
+			if started := err == nil; started != (tt.wantExit == 0) {
+				t.Fatalf("server started: %t, want %t", started, tt.wantExit == 0)
+			}
+			var got string
+			for _, line := range strings.Split(string(conf), "\n") {
+				if strings.HasPrefix(line, "slaveof") {
+					got += line
+				}
+			}
+			if got != tt.wantReplica {
+				t.Errorf("replication config %q, want %q", got, tt.wantReplica)
+			}
+		})
 	}
 }
 
-var lookupTimeout = regexp.MustCompile(`(?m)^ *addr=\$\(/opt/valkey-helper sentinel failover .*--timeout ([0-9]+)\)$`)
+// The kernel drops a signal the first process of a container has no handler for. A container that
+// was stopped during the lookup went on, started the server, and was killed after the grace period
+// of 300 seconds. Here the script is not the first process, and without a handler the signal ends
+// it: an exit code of its own tells that it has one.
+func TestFailoverScriptEndsWhenItIsStopped(t *testing.T) {
+	for _, call := range []string{"sentinel failover", "helper generate acl"} {
+		t.Run("during "+call, func(t *testing.T) {
+			dir, cmd := startFailoverScript(t,
+				`case "$*" in "`+call+`"*) touch "$0.called"; exec sleep 60 ;; esac`, "ACL_CONFIGMAP_NAME=acl")
+			called := filepath.Join(dir, "opt/valkey-helper.called")
+			for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				if _, err := os.Stat(called); err == nil {
+					break
+				} else if !errors.Is(err, fs.ErrNotExist) || time.Now().After(end) {
+					t.Fatalf("the script did not call the helper: %v", err)
+				}
+			}
+
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan struct{})
+			go func() {
+				_ = cmd.Wait()
+				close(ended)
+			}()
+			select {
+			case <-ended:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the script goes on for 10 seconds after the signal")
+			}
+			if got := cmd.ProcessState.ExitCode(); got != 143 {
+				t.Errorf("exit code %d, want 143: without a handler the script would go on in a container", got)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "started.conf")); err == nil {
+				t.Error("the server was started after the signal")
+			}
+		})
+	}
+}
+
+var lookupTimeout = regexp.MustCompile(`(?m)^ */opt/valkey-helper sentinel failover .*--timeout ([0-9]+) `)
 
 // sentinelMonitor is a failover monitor that reports the sentinel policy.
 type sentinelMonitor struct{ types.FailoverMonitor }

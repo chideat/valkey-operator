@@ -5,7 +5,16 @@ VALKEY_CONFIG_FILE="/tmp/valkey.conf"
 ACL_CONFIG_FILE="/tmp/acl.conf"
 ANNOUNCE_CONFIG_FILE="/data/announce.conf"
 OPERATOR_PASSWORD_FILE="/account/password"
+MASTER_ADDR_FILE="/tmp/master.addr"
 TLS_DIR="/tls"
+
+# This script is the first process of the container, and the kernel drops a signal such a process
+# has no handler for. Without this one a container that is stopped before the server has started
+# goes on, starts the server, and is killed when the whole grace period has passed. The shell
+# handles a signal when the command in the foreground has ended, but `wait` ends with the signal.
+# That is why the calls of the helper, which can take long, run in the background. The server
+# handles the signal itself once it has taken over.
+trap 'exit 143' TERM
 
 # init valkey.config, ignore replica-priority and slave-priority
 cat ${VALKEY_DEFAULT_CONFIG_FILE} | grep -vE "^(replica-priority|slave-priority)" > "$VALKEY_CONFIG_FILE"
@@ -35,7 +44,8 @@ if [ "$MONITOR_POLICY" = "sentinel" ]; then
     # With sentinel nodes that do not answer, the lookup uses all of its time. It has to be over
     # before the startup probe ends the container, 120 s after the start at the earliest. On top
     # come up to 5 s for a connection attempt under way and 10 s for the questions to the data nodes.
-    addr=$(/opt/valkey-helper sentinel failover --escape "${ANNOUNCE_PORT}" --escape "${ANNOUNCE_IP}:${ANNOUNCE_PORT}" --escape "[${ANNOUNCE_IP}]:${ANNOUNCE_PORT}" --timeout 100)
+    /opt/valkey-helper sentinel failover --escape "${ANNOUNCE_PORT}" --escape "${ANNOUNCE_IP}:${ANNOUNCE_PORT}" --escape "[${ANNOUNCE_IP}]:${ANNOUNCE_PORT}" --timeout 100 > "$MASTER_ADDR_FILE" &
+    wait $!
     code=$?
     # 3 is sentinel.ExitCodeNoPrimary: another data node has the data and none is the master.
     # Started now, this node would be a master without that data, so the container ends here
@@ -44,6 +54,7 @@ if [ "$MONITOR_POLICY" = "sentinel" ]; then
         echo "## a data node has the data and none is the master, not starting as one"
         exit 1
     fi
+    addr=$(cat "$MASTER_ADDR_FILE")
     if [ $code -eq 0 ] && [ -n "$addr" ]; then
         echo "## found current master: $addr"
         # Check if the address is IPv6 or IPv4
@@ -103,7 +114,8 @@ ACL_ARGS=""
 # when valkey acl supported, inject acl config
 if [ -n "${ACL_CONFIGMAP_NAME}" ]; then
     echo "# Run: generate acl"
-    /opt/valkey-helper helper generate acl --name "${ACL_CONFIGMAP_NAME}" --namespace "${NAMESPACE}" > "$ACL_CONFIG_FILE" || exit 1
+    /opt/valkey-helper helper generate acl --name "${ACL_CONFIGMAP_NAME}" --namespace "${NAMESPACE}" > "$ACL_CONFIG_FILE" &
+    wait $! || exit 1
     ACL_ARGS="--aclfile $ACL_CONFIG_FILE"
 fi
 
