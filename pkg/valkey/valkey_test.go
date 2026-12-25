@@ -25,9 +25,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -220,6 +222,33 @@ func TestSentinelMonitorNode_IsFailovering(t *testing.T) {
 	}
 }
 
+// The replies are those of real nodes: the current ones of Valkey 7.2 to 9.2, the others of
+// Redis 5.
+func TestIsAuthRefused(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "no error"},
+		{name: "no password given", err: errors.New("NOAUTH Authentication required."), want: true},
+		{name: "wrong password", err: errors.New("WRONGPASS invalid username-password pair or user is disabled."), want: true},
+		{name: "wrong password, Redis 5", err: errors.New("ERR invalid password"), want: true},
+		{name: "node without a password", err: errors.New("ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"), want: true},
+		{name: "node without a password, Redis 5", err: errors.New("ERR Client sent AUTH, but no password is set"), want: true},
+		{name: "node down", err: errors.New("dial tcp 10.0.0.1:26379: connect: connection refused")},
+		{name: "node loading its data", err: errors.New("LOADING Valkey is loading the dataset in memory")},
+		{name: "command not allowed", err: errors.New("NOPERM User app has no permissions to run the 'ping' command")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsAuthRefused(tt.err); got != tt.want {
+				t.Errorf("IsAuthRefused(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestNewValkeyClient(t *testing.T) {
 	testCases := []struct {
 		name     string
@@ -291,6 +320,59 @@ func TestNewValkeyClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestValkeyClient_FallbackPasswords: while several nodes take another password one after
+// another, a client that knows both gets on with each of them. An empty one stands for none.
+func TestValkeyClient_FallbackPasswords(t *testing.T) {
+	testCases := []struct {
+		name      string
+		node      string
+		password  string
+		fallbacks []string
+		wantErr   string
+	}{
+		{name: "the node has the password", node: "new", password: "new", fallbacks: []string{"old"}},
+		{name: "the node has the first fallback", node: "old", password: "new", fallbacks: []string{"old", ""}},
+		{name: "the node has the second fallback", node: "older", password: "new", fallbacks: []string{"old", "older"}},
+		{name: "the node has no password yet", node: "", password: "new", fallbacks: []string{"new", ""}},
+		{name: "the node has no password any more", node: "", password: "", fallbacks: []string{"old"}},
+		{name: "the node still has a password", node: "old", password: "", fallbacks: []string{"old"}},
+		{name: "the node has another one", node: "other", password: "new", fallbacks: []string{"old"}, wantErr: "WRONGPASS"},
+		{name: "no fallback", node: "old", password: "new", wantErr: "WRONGPASS"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := miniredis.RunT(t)
+			if tc.node != "" {
+				s.RequireAuth(tc.node)
+			}
+			client := NewValkeyClient(s.Addr(), AuthConfig{Password: tc.password, FallbackPasswords: tc.fallbacks})
+			defer client.Close()
+
+			err := client.Ping(context.Background())
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("Unexpected error: %v", err)
+			} else if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("Expected error: %s, got: %v", tc.wantErr, err)
+			}
+		})
+	}
+
+	// only a refused login is a reason to try another password
+	t.Run("the node fails for another reason", func(t *testing.T) {
+		s := miniredis.RunT(t)
+		s.SetError("LOADING the node is loading the dataset in memory")
+		client := NewValkeyClient(s.Addr(), AuthConfig{Password: "new", FallbackPasswords: []string{"old", ""}})
+		defer client.Close()
+
+		if err := client.Ping(context.Background()); err == nil || !strings.Contains(err.Error(), "LOADING") {
+			t.Errorf("Expected error: LOADING, got: %v", err)
+		}
+		if n := s.TotalConnectionCount(); n != 1 {
+			t.Errorf("Expected one connection, got: %d", n)
+		}
+	})
 }
 
 func TestValkeyClient_Do(t *testing.T) {
