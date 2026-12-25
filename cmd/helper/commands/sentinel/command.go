@@ -279,7 +279,20 @@ func NewCommand(ctx context.Context) *cli.Command {
 					ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 					defer cancel()
 
-					return Failover(ctx, c, client, logger)
+					err = Failover(ctx, c, client, logger)
+					if err != nil && !hasDataSet(dataDir) {
+						// The sentinel nodes named no primary, and the node has no data set to load. As
+						// a primary it has no data, so it first asks the data nodes that are running.
+						ctx, cancel := context.WithTimeout(context.Background(), askDataNodesTimeout)
+						defer cancel()
+
+						if addr := AskDataNodes(ctx, c, client, logger); addr != "" {
+							logger.Info("the sentinel nodes named no master, a running data node is the master", "master", addr)
+							fmt.Println(addr)
+							return nil
+						}
+					}
+					return err
 				},
 			},
 			{

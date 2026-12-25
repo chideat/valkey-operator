@@ -1,0 +1,164 @@
+/*
+Copyright 2024 chideat.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sentinel
+
+import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/chideat/valkey-operator/cmd/helper/commands"
+	"github.com/chideat/valkey-operator/pkg/valkey"
+	"github.com/go-logr/logr"
+	"github.com/urfave/cli/v2"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+)
+
+const (
+	// dataDir is where a data node keeps its data set, under the names the server gives the
+	// files. A custom config can set neither the directory nor the names.
+	dataDir     = "/data"
+	rdbFileName = "dump.rdb"
+	aofDirName  = "appendonlydir"
+
+	// askDataNodesTimeout is the time the data nodes are asked for, after the time the sentinel
+	// nodes had.
+	askDataNodesTimeout = 10 * time.Second
+)
+
+// hasDataSet tells whether the directory holds a data set the server loads when it starts: an
+// RDB file, or append-only files. When it cannot tell, it says yes: the node then starts as it
+// always did.
+func hasDataSet(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, rdbFileName)); !os.IsNotExist(err) {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, aofDirName))
+	return len(entries) > 0 || (err != nil && !os.IsNotExist(err))
+}
+
+// dataNode is a running data node of the instance: the address its replicas use, and what the
+// node says about itself.
+type dataNode struct {
+	addr string
+	info *valkey.NodeInfo
+}
+
+// pickPrimary reads the answers of the running data nodes for a node that has no data set and
+// that the sentinel nodes named no primary. It returns the primary to follow: the one with the
+// most keys, or "" when none of them is a primary with keys. A primary without keys is not
+// followed.
+func pickPrimary(nodes []dataNode) (addr string) {
+	var keys int64
+	for _, node := range nodes {
+		if node.info != nil && node.info.Role == valkey.MasterRole && node.info.Dbsize > keys {
+			addr, keys = node.addr, node.info.Dbsize
+		}
+	}
+	return addr
+}
+
+// siblingPodIPs returns the addresses of the other pods of the StatefulSet the pod belongs to.
+// A pod that is stopping is one of them: it may still be the one with the data.
+func siblingPodIPs(ctx context.Context, client kubernetes.Interface, namespace, podName string) ([]string, error) {
+	pod, err := client.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var owner string
+	for _, ref := range pod.OwnerReferences {
+		if ref.Kind == "StatefulSet" {
+			owner = ref.Name
+		}
+	}
+	if owner == "" {
+		return nil, nil
+	}
+	sts, err := client.AppsV1().StatefulSets(namespace).Get(ctx, owner, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	selector, err := metav1.LabelSelectorAsSelector(sts.Spec.Selector)
+	if err != nil {
+		return nil, err
+	}
+	pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+	if err != nil {
+		return nil, err
+	}
+
+	var ips []string
+	for _, item := range pods.Items {
+		if item.GetName() != podName && item.Status.PodIP != "" {
+			ips = append(ips, item.Status.PodIP)
+		}
+	}
+	return ips, nil
+}
+
+// askDataNode asks the data node at the address of a pod who it is.
+func askDataNode(ctx context.Context, ip string, authInfo *valkey.AuthInfo) (*dataNode, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second*3)
+	defer cancel()
+
+	addr := net.JoinHostPort(ip, "6379")
+	client := valkey.NewValkeyClient(addr, *authInfo)
+	defer client.Close()
+
+	info, err := client.Info(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// the address the node announces is the one the sentinel nodes and the operator know it by
+	if config, err := client.ConfigGet(ctx, "replica-announce-*"); err == nil {
+		if ip, port := config["replica-announce-ip"], config["replica-announce-port"]; ip != "" && port != "" && port != "0" {
+			addr = net.JoinHostPort(ip, port)
+		}
+	}
+	return &dataNode{addr: addr, info: info}, nil
+}
+
+// AskDataNodes asks the other data nodes of the instance that are running, for a node that the
+// sentinel nodes named no primary, and returns what pickPrimary makes of their answers. A node
+// that does not answer says nothing: when none does, or the pods cannot be listed, the node
+// starts as a primary as before.
+func AskDataNodes(ctx context.Context, c *cli.Context, client kubernetes.Interface, logger logr.Logger) (addr string) {
+	authInfo, err := commands.LoadAuthInfo(c, ctx)
+	if err != nil {
+		logger.Error(err, "load valkey operator user info failed")
+		return ""
+	}
+	ips, err := siblingPodIPs(ctx, client, c.String("namespace"), c.String("pod-name"))
+	if err != nil {
+		logger.Error(err, "list the other data pods failed")
+		return ""
+	}
+
+	var nodes []dataNode
+	for _, ip := range ips {
+		if node, err := askDataNode(ctx, ip, authInfo); err != nil {
+			logger.Error(err, "ask data node failed", "node", ip)
+		} else {
+			logger.Info("data node answered", "node", ip, "role", node.info.Role, "keys", node.info.Dbsize)
+			nodes = append(nodes, *node)
+		}
+	}
+	return pickPrimary(nodes)
+}
