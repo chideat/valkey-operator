@@ -265,6 +265,33 @@ func valkeyClientForAddr(ctx context.Context, addr, username, password string) (
 	return nil, nil
 }
 
+// sentinelNodeMasters returns what each sentinel node of a failover instance has about the primary,
+// the fields of SENTINEL MASTER.
+func sentinelNodeMasters(ctx context.Context, inst *rdsv1alpha1.Valkey) ([]map[string]string, error) {
+	password, err := sentinelPassword(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	var senInst v1alpha1.Sentinel
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), &senInst); err != nil {
+		return nil, err
+	}
+	var masters []map[string]string
+	for _, node := range senInst.Status.Nodes {
+		c, err := dialSentinelNode(ctx, inst, node, password)
+		if err != nil {
+			return nil, err
+		}
+		master, err := c.Do(ctx, c.B().Arbitrary("SENTINEL", "MASTER", "mymaster").Build()).AsStrMap()
+		c.Close()
+		if err != nil {
+			return nil, fmt.Errorf("sentinel node %s: %w", node.PodName, err)
+		}
+		masters = append(masters, master)
+	}
+	return masters, nil
+}
+
 // getFailoverSentinelInst returns the Sentinel CR associated with inst (failover arch).
 func getFailoverSentinelInst(ctx context.Context, inst *rdsv1alpha1.Valkey) *v1alpha1.Sentinel {
 	var senInst v1alpha1.Sentinel
