@@ -18,13 +18,16 @@ package sentinel
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/chideat/valkey-operator/pkg/valkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,6 +69,67 @@ func Test_pickPrimary(t *testing.T) {
 			assert.Equal(t, tt.wantWait, wait)
 		})
 	}
+}
+
+// A node that must not start gave up after one lookup. Where the sentinel nodes refuse a connection
+// that was after 50 seconds, and only the next container saw what happened after that.
+func Test_findPrimary(t *testing.T) {
+	type answer struct {
+		addr string
+		wait bool
+	}
+	noMaster := errors.New("no master found")
+	tests := []struct {
+		name     string
+		failover []error  // what the sentinel nodes say in each lookup, the last one from then on
+		asked    []answer // what the data nodes say in each lookup, the last one from then on
+		want     string
+		wantErr  error
+		lookups  int
+	}{
+		{name: "the sentinel nodes name one", failover: []error{nil}, lookups: 1},
+		{name: "a data node is one", failover: []error{noMaster}, asked: []answer{{addr: "10.0.0.1:6379"}},
+			want: "10.0.0.1:6379", lookups: 1},
+		{name: "no node has data", failover: []error{noMaster}, asked: []answer{{}}, wantErr: noMaster, lookups: 1},
+		{name: "a replica has the data until the sentinel nodes name one", failover: []error{noMaster, noMaster, nil},
+			asked: []answer{{wait: true}}, lookups: 3},
+		{name: "a replica has the data until a data node is one", failover: []error{noMaster},
+			asked: []answer{{wait: true}, {addr: "10.0.0.2:6379"}}, want: "10.0.0.2:6379", lookups: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			lookups := 0
+			addr, err := findPrimary(ctx, time.Millisecond, func() error {
+				lookups++
+				return tt.failover[min(lookups, len(tt.failover))-1]
+			}, func() (string, bool) {
+				said := tt.asked[min(lookups, len(tt.asked))-1]
+				return said.addr, said.wait
+			})
+			assert.Equal(t, tt.want, addr)
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.lookups, lookups)
+		})
+	}
+
+	t.Run("a replica has the data until the time is up", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+
+		lookups := 0
+		addr, err := findPrimary(ctx, time.Millisecond, func() error {
+			lookups++
+			return noMaster
+		}, func() (string, bool) { return "", true })
+		assert.Empty(t, addr)
+		var exit cli.ExitCoder
+		require.ErrorAs(t, err, &exit)
+		assert.Equal(t, ExitCodeNoPrimary, exit.ExitCode())
+		assert.Greater(t, lookups, 1)
+	})
 }
 
 // A node with a data set of its own starts as it always did: only a node with nothing to load

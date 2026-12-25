@@ -146,36 +146,30 @@ func startFailoverScript(t *testing.T, helper string, env ...string) (dir string
 	return dir, cmd
 }
 
-// What the script makes of the answer of `sentinel failover`. The exit code for "another data
-// node has the data and none is the primary" is agreed between a Go constant and the script. The
-// script takes every other failure of the lookup for "no primary, start as one": with a different
-// number the pod would start, and the data would be lost as it was before.
+// What the script makes of the answer of `sentinel failover`. It takes every failure of the lookup
+// but the one of the next test for "no primary, start as one".
 func TestFailoverScriptAfterTheLookup(t *testing.T) {
 	tests := []struct {
 		name        string
 		helper      string
 		wantReplica string
-		wantExit    int
 	}{
 		{name: "follows the primary that was found", helper: "echo 10.0.0.1:6379", wantReplica: "slaveof 10.0.0.1 6379"},
 		{name: "follows a primary with an IPv6 address", helper: "echo '[fd00::1]:6379'", wantReplica: "slaveof fd00::1 6379"},
 		{name: "starts as a primary when none was found", helper: "exit 1"},
 		{name: "starts as a primary when the lookup failed after it had named one", helper: "echo 10.0.0.1:6379; exit 1"},
 		{name: "starts as a primary when the lookup named none", helper: "exit 0"},
-		{name: "ends when another node has the data and none is the primary",
-			helper: fmt.Sprintf("exit %d", sentinel.ExitCodeNoPrimary), wantExit: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir, cmd := startFailoverScript(t, tt.helper)
-			_ = cmd.Wait()
-			if got := cmd.ProcessState.ExitCode(); got != tt.wantExit {
-				t.Errorf("exit code %d, want %d", got, tt.wantExit)
+			if err := cmd.Wait(); err != nil {
+				t.Errorf("the script failed: %v", err)
 			}
 
 			conf, err := os.ReadFile(filepath.Join(dir, "started.conf"))
-			if started := err == nil; started != (tt.wantExit == 0) {
-				t.Fatalf("server started: %t, want %t", started, tt.wantExit == 0)
+			if err != nil {
+				t.Fatalf("the server was not started: %v", err)
 			}
 			var got string
 			for _, line := range strings.Split(string(conf), "\n") {
@@ -187,6 +181,51 @@ func TestFailoverScriptAfterTheLookup(t *testing.T) {
 				t.Errorf("replication config %q, want %q", got, tt.wantReplica)
 			}
 		})
+	}
+}
+
+// A node must not start when another one has the data and none is the primary. The exit code for
+// that is agreed between a Go constant and the script: with a different number the pod would start,
+// and the data would be lost as it was before.
+//
+// The script must not end by itself then. The kubelet sets its count of failed startup probes back
+// only when the probe has ended a container, so after one that had ended by itself the next was
+// ended after 51 to 54 seconds, not 120. Twice that node had just found the primary. It still loaded
+// the data, and was started again with a data set of its own, with which it would have become a
+// primary if the sentinel nodes had been silent again.
+func TestFailoverScriptWaitsToBeEndedWhenItMustNotStart(t *testing.T) {
+	dir, cmd := startFailoverScript(t, fmt.Sprintf("exit %d", sentinel.ExitCodeNoPrimary))
+	ended := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(ended)
+	}()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if output, _ := os.ReadFile(filepath.Join(dir, "output")); strings.Contains(string(output), "not starting as one") {
+			break
+		} else if time.Now().After(end) {
+			t.Fatal("the script does not say that it does not start")
+		}
+	}
+	select {
+	case <-ended:
+		t.Fatalf("the script ended by itself, with exit code %d", cmd.ProcessState.ExitCode())
+	case <-time.After(time.Second):
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the script goes on for 10 seconds after the signal")
+	}
+	if got := cmd.ProcessState.ExitCode(); got != 143 {
+		t.Errorf("exit code %d, want 143: without a handler the script would go on in a container", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "started.conf")); err == nil {
+		t.Error("the server was started")
 	}
 }
 

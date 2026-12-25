@@ -32,8 +32,12 @@ import (
 )
 
 // ExitCodeNoPrimary is the exit code of `sentinel failover` for a data node that must not start:
-// another data node has the data, and none of them is the primary. run_failover.sh ends on it.
+// another data node has the data, and none of them was the primary until the time was up.
+// run_failover.sh does not start the server then.
 const ExitCodeNoPrimary = 3
+
+// lookupPause is the time between two lookups of a data node that must not start yet.
+const lookupPause = 5 * time.Second
 
 const (
 	// dataDir is where a data node keeps its data set, under the names the server gives the
@@ -91,6 +95,34 @@ func pickPrimary(nodes []dataNode) (addr string, wait bool) {
 		}
 	}
 	return addr, addr == "" && wait
+}
+
+// findPrimary asks the sentinel nodes for the primary, and when they name none the other data
+// nodes. It returns the address of a primary that the data nodes named; the one the sentinel nodes
+// name is printed by failover.
+//
+// A node that must not start asks again until ctx is over: the sentinel nodes or the operator
+// will make the node with the data the primary, and the sooner this node sees it, the sooner it
+// can start. When the time is up without that, the error has ExitCodeNoPrimary.
+func findPrimary(ctx context.Context, pause time.Duration, failover func() error, askDataNodes func() (addr string, wait bool)) (string, error) {
+	for {
+		err := failover()
+		if err == nil {
+			return "", nil
+		}
+		addr, wait := askDataNodes()
+		if addr != "" {
+			return addr, nil
+		}
+		if !wait {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", cli.Exit("a data node has the data and none is the master, not starting as one", ExitCodeNoPrimary)
+		case <-time.After(pause):
+		}
+	}
 }
 
 // siblingPodIPs returns the addresses of the other pods of the StatefulSet the pod belongs to.
