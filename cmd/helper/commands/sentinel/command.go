@@ -286,10 +286,14 @@ func NewCommand(ctx context.Context) *cli.Command {
 						ctx, cancel := context.WithTimeout(context.Background(), askDataNodesTimeout)
 						defer cancel()
 
-						if addr := AskDataNodes(ctx, c, client, logger); addr != "" {
+						addr, wait := AskDataNodes(ctx, c, client, logger)
+						if addr != "" {
 							logger.Info("the sentinel nodes named no master, a running data node is the master", "master", addr)
 							fmt.Println(addr)
 							return nil
+						}
+						if wait {
+							return cli.Exit("a data node has the data and none is the master, not starting as one", ExitCodeNoPrimary)
 						}
 					}
 					return err

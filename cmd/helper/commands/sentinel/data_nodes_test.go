@@ -32,31 +32,38 @@ import (
 )
 
 // A data pod that the sentinel nodes could not tell the primary started as one, with no data,
-// while the primary was running next to it.
+// while a node with the data was running next to it.
 func Test_pickPrimary(t *testing.T) {
 	node := func(addr, role string, keys int64) dataNode {
 		return dataNode{addr: addr, info: &valkey.NodeInfo{Role: role, Dbsize: keys}}
 	}
 	tests := []struct {
-		name  string
-		nodes []dataNode
-		want  string
+		name     string
+		nodes    []dataNode
+		wantAddr string
+		wantWait bool
 	}{
-		{name: "the primary with data", nodes: []dataNode{node("10.0.0.1:6379", "master", 1000)}, want: "10.0.0.1:6379"},
-		{name: "the primary with the most data, of two",
-			nodes: []dataNode{node("10.0.0.1:6379", "master", 10), node("10.0.0.2:6379", "master", 1000)}, want: "10.0.0.2:6379"},
-		{name: "the primary with the most data, whichever answers first",
-			nodes: []dataNode{node("10.0.0.2:6379", "master", 1000), node("10.0.0.1:6379", "master", 10)}, want: "10.0.0.2:6379"},
-		{name: "the primary, not its replica",
-			nodes: []dataNode{node("10.0.0.2:6379", "slave", 1000), node("10.0.0.1:6379", "master", 1000)}, want: "10.0.0.1:6379"},
-		{name: "none when the only primary has no data", nodes: []dataNode{node("10.0.0.1:6379", "master", 0)}},
-		{name: "none when only a replica is running", nodes: []dataNode{node("10.0.0.2:6379", "slave", 1000)}},
-		{name: "none when a node gave no answer", nodes: []dataNode{{addr: "10.0.0.1:6379"}}},
-		{name: "none when no data node is running"},
+		{name: "follow the primary with data", nodes: []dataNode{node("10.0.0.1:6379", "master", 1000)}, wantAddr: "10.0.0.1:6379"},
+		{name: "follow the primary with the most data, of two",
+			nodes: []dataNode{node("10.0.0.1:6379", "master", 10), node("10.0.0.2:6379", "master", 1000)}, wantAddr: "10.0.0.2:6379"},
+		{name: "follow the primary with the most data, whichever answers first",
+			nodes: []dataNode{node("10.0.0.2:6379", "master", 1000), node("10.0.0.1:6379", "master", 10)}, wantAddr: "10.0.0.2:6379"},
+		{name: "follow the primary, not its replica",
+			nodes: []dataNode{node("10.0.0.2:6379", "slave", 1000), node("10.0.0.1:6379", "master", 1000)}, wantAddr: "10.0.0.1:6379"},
+		{name: "wait when only a replica has the data", nodes: []dataNode{node("10.0.0.2:6379", "slave", 1000)}, wantWait: true},
+		{name: "wait when a replica has the data and the primary has none",
+			nodes: []dataNode{node("10.0.0.1:6379", "master", 0), node("10.0.0.2:6379", "slave", 1000)}, wantWait: true},
+		{name: "start when the only primary has no data", nodes: []dataNode{node("10.0.0.1:6379", "master", 0)}},
+		{name: "start when no node has data",
+			nodes: []dataNode{node("10.0.0.1:6379", "master", 0), node("10.0.0.2:6379", "slave", 0)}},
+		{name: "start when a node gave no answer", nodes: []dataNode{{addr: "10.0.0.1:6379"}}},
+		{name: "start when no data node is running"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, pickPrimary(tt.nodes))
+			addr, wait := pickPrimary(tt.nodes)
+			assert.Equal(t, tt.wantAddr, addr)
+			assert.Equal(t, tt.wantWait, wait)
 		})
 	}
 }

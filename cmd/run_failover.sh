@@ -33,7 +33,15 @@ if [ "$MONITOR_POLICY" = "sentinel" ]; then
     
     echo "## check and do failover"
     addr=$(/opt/valkey-helper sentinel failover --escape "${ANNOUNCE_PORT}" --escape "${ANNOUNCE_IP}:${ANNOUNCE_PORT}" --escape "[${ANNOUNCE_IP}]:${ANNOUNCE_PORT}" --timeout 120)
-    if [ $? -eq 0 ] && [ -n "$addr" ]; then
+    code=$?
+    # 3 is sentinel.ExitCodeNoPrimary: another data node has the data and none is the master.
+    # Started now, this node would be a master without that data, so the container ends here
+    # and the lookup runs again when it restarts.
+    if [ $code -eq 3 ]; then
+        echo "## a data node has the data and none is the master, not starting as one"
+        exit 1
+    fi
+    if [ $code -eq 0 ] && [ -n "$addr" ]; then
         echo "## found current master: $addr"
         # Check if the address is IPv6 or IPv4
         if echo "$addr" | grep -q ']:'; then
