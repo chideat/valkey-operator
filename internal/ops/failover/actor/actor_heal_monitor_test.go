@@ -260,3 +260,89 @@ func TestHealMonitorDoesNotBindANodeWithDataToAPrimaryWithout(t *testing.T) {
 		})
 	}
 }
+
+// fakeNewSentinel is a monitor whose sentinel nodes know no primary yet. For each node it is
+// told to monitor it keeps what the node had been told to replicate from by then.
+type fakeNewSentinel struct {
+	types.FailoverMonitor
+	monitored map[string][]string
+}
+
+func (f *fakeNewSentinel) Master(context.Context, ...bool) (*vkcli.SentinelMonitorNode, error) {
+	return nil, monitor.ErrNoMaster
+}
+func (f *fakeNewSentinel) Inited(context.Context) (bool, error) { return false, nil }
+func (f *fakeNewSentinel) Replicas(context.Context) ([]*vkcli.SentinelMonitorNode, error) {
+	return nil, nil
+}
+func (f *fakeNewSentinel) Monitor(_ context.Context, node types.ValkeyNode) error {
+	if f.monitored == nil {
+		f.monitored = map[string][]string{}
+	}
+	f.monitored[node.GetName()] = append([]string{}, node.(*testutil.FakeValkeyNode).ReplicaOfs()...)
+	return nil
+}
+
+// The actor registered the node it had picked, and when that was a replica it made it the
+// primary in a later pass. Until then the sentinel nodes watched a primary that said it was a
+// replica. When that pass came a minute later, they had taken the node for down and failed
+// over to the only replica they knew: a pod that had just started and had no data.
+func TestHealMonitorMakesAReplicaThePrimaryBeforeItRegistersIt(t *testing.T) {
+	const firstIP, secondIP = "10.0.0.1", "10.0.0.2"
+	const noOne = "NO:ONE"
+	tests := []struct {
+		name          string
+		nodes         []*testutil.FakeValkeyNode
+		wantMonitored map[string][]string
+		wantErr       bool
+	}{
+		{name: "a replica with data whose primary is stopping",
+			nodes: []*testutil.FakeValkeyNode{
+				healNode("stopping", firstIP, core.NodeRoleMaster, 1000, "0", ""),
+				healNode("replica", secondIP, core.NodeRoleReplica, 1000, "101", firstIP)},
+			wantMonitored: map[string][]string{"replica": {noOne}}},
+		{name: "a replica with data whose primary is gone",
+			nodes: []*testutil.FakeValkeyNode{
+				healNode("replica", secondIP, core.NodeRoleReplica, 1000, "101", "10.0.0.9")},
+			wantMonitored: map[string][]string{"replica": {noOne}}},
+		{name: "a primary is registered as it is",
+			nodes: []*testutil.FakeValkeyNode{
+				healNode("primary", firstIP, core.NodeRoleMaster, 1000, "100", ""),
+				healNode("replica", secondIP, core.NodeRoleReplica, 1000, "101", firstIP)},
+			wantMonitored: map[string][]string{"primary": {}}},
+		{name: "a stopping replica is registered as it is: a stopping node is made the primary nowhere",
+			nodes: []*testutil.FakeValkeyNode{
+				healNode("stopping", firstIP, core.NodeRoleReplica, 1000, "0", "10.0.0.9"),
+				healNode("empty", secondIP, core.NodeRoleMaster, 0, "101", "")},
+			wantMonitored: map[string][]string{"stopping": {}}},
+		{name: "a replica that cannot be made the primary is not registered",
+			nodes: []*testutil.FakeValkeyNode{
+				healNode("replica", secondIP, core.NodeRoleReplica, 1000, "101", "10.0.0.9").WithReplicaOfErr(assert.AnError)},
+			wantErr: true},
+	}
+	a := &actorHealMaster{logger: logr.Discard()}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mon := &fakeNewSentinel{}
+			nodes := make([]types.ValkeyNode, len(tt.nodes))
+			for i, node := range tt.nodes {
+				nodes[i] = node
+			}
+			inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{}).WithNodes(nodes...).WithMonitor(mon)
+
+			res := a.Do(context.Background(), inst)
+			if tt.wantErr {
+				assert.Error(t, res.Err())
+				assert.Empty(t, mon.monitored)
+				return
+			}
+			assert.Nil(t, res)
+			assert.Equal(t, tt.wantMonitored, mon.monitored)
+			for _, node := range tt.nodes {
+				if _, ok := tt.wantMonitored[node.GetName()]; !ok {
+					assert.Empty(t, node.ReplicaOfs(), node.GetName())
+				}
+			}
+		})
+	}
+}

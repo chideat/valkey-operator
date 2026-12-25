@@ -198,6 +198,16 @@ func (a *actorHealMaster) Do(ctx context.Context, val types.Instance) *actor.Act
 				logger.Error(fmt.Errorf("candicate master not ready"), "selected master node is not ready", "node", masterCandidate.GetName())
 				return actor.Requeue()
 			}
+			if masterCandidate.Role() != core.NodeRoleMaster && masterCandidate.Config()["replica-priority"] != "0" {
+				// A replica is made the primary before it is registered, not in a later pass. The
+				// sentinel nodes take a primary that says it is a replica for down once
+				// down-after-milliseconds has passed, and then fail over to any replica they know,
+				// also to a node that has just started and has no data yet.
+				if err := masterCandidate.ReplicaOf(ctx, "NO", "ONE"); err != nil {
+					logger.Error(err, "failed to setup replicaof", "node", masterCandidate.GetName())
+					return actor.RequeueWithError(err)
+				}
+			}
 			if err := instMonitor.Monitor(ctx, masterCandidate); err != nil {
 				logger.Error(err, "failed to init sentinel")
 				return actor.RequeueWithError(err)
