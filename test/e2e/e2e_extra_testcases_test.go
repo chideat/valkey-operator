@@ -706,8 +706,8 @@ func init() {
 					// restarted, and once it is ready the primary is stopped, the ordinary way and with
 					// its preStop hook. The restarted pod cannot ask the sentinel nodes for the primary.
 					// The other pod has all the data until it is stopped, so whatever the instance does
-					// about it, the data has to be there afterwards. It runs last, because a failure
-					// leaves the instance without its data.
+					// about it, the data has to be there afterwards. This spec and the next one run
+					// last, because a failure leaves the instance without its data.
 					Name:    "restarting the data pods without the sentinel nodes keeps the data",
 					Labels:  []string{"failover", "sentinel-outage"},
 					Timeout: 40 * time.Minute,
@@ -735,6 +735,42 @@ func init() {
 						By("stopping the primary, as a roll does once the other pod is ready")
 						Expect(k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: primary, Namespace: testNamespace}})).To(Succeed())
 						time.Sleep(time.Second * 15)
+
+						By("letting the sentinel nodes come back")
+						back()
+						time.Sleep(time.Minute)
+						waitInstanceStatusReady(ctx, inst, time.Minute*15)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+					},
+				},
+				{
+					// The primary is stopped while no sentinel node is there, and the replica is left as
+					// it is: it has all the data, and nobody can make it the primary. The pod that takes
+					// the place of the primary has no data and cannot ask the sentinel nodes. If it starts
+					// as a primary, it has the address of the old one where that address is kept, as with
+					// node ports, and the replica loads its empty data set. Whatever the pod does while
+					// the sentinel nodes are away, the data has to be there afterwards.
+					Name:    "stopping the primary without the sentinel nodes keeps the data",
+					Labels:  []string{"failover", "sentinel-outage"},
+					Timeout: 40 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						primary, replica := getSentinelReplicaInfo(ctx, inst)
+						Expect(primary).NotTo(BeEmpty())
+						Expect(replica).NotTo(BeEmpty())
+
+						By("keeping the sentinel nodes away")
+						back := keepSentinelPodsAway(ctx, inst)
+						defer back()
+
+						By("stopping the primary")
+						killPod(ctx, testNamespace, primary)
+						// The new pod looks for a primary for about a minute. If it then starts as one,
+						// the replica needs a moment to find it and to load its data set.
+						if waitPodReady(ctx, primary, time.Minute*3) {
+							time.Sleep(time.Second * 30)
+						}
 
 						By("letting the sentinel nodes come back")
 						back()
