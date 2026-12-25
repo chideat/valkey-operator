@@ -43,7 +43,7 @@ Inherits from `core.InstanceAccess` and adds:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `defaultPasswordSecret` | string | Secret containing default user password |
+| `defaultPasswordSecret` | string | Secret with the password of the sentinel nodes, under the key `password`. To change the password, name another Secret; see [The sentinel nodes](../guides/user-guide.md#the-sentinel-nodes) |
 | `externalTLSSecret` | string | External TLS secret (if not provided, operator issues one) |
 
 ## SentinelStatus

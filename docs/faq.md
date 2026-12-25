@@ -45,6 +45,10 @@ The pods in each shard, the primary included. `replicasOfShard: 2` is one primar
 
 Yes, for new instances, starting with the releases after v2.1.0. The operator generates a password for the `default` user and, for `arch: failover`, one for the Sentinel nodes, and keeps them in Secrets. See [Passwords](guides/user-guide.md#passwords).
 
+## How do I change a password?
+
+The two kinds are changed in different ways. For the `default` user and any other `User`, write the new password into its Secret, or list a second Secret in the `User` to change it without downtime. For the Sentinel nodes, name another Secret in `spec.sentinel.access.defaultPasswordSecret`, and do not write into the Secret in use: the operator then restarts the pods of the instance one at a time. See [Passwords](guides/user-guide.md#passwords), and [The sentinel nodes](guides/user-guide.md#the-sentinel-nodes) for what to look out for during that restart.
+
 ## Does it support ACL users and TLS?
 
 Yes. Each Valkey ACL user is a `User` resource, with its password in a Secret and its ACL rules in the resource; see the [User API](api/v1alpha1-user.md). TLS is turned on with `spec.access.enableTLS`, with certificates from a cert-manager issuer named in `spec.access.certIssuer`; see the [TLS and ACL example](guides/user-guide.md#secure-valkey-cluster-with-tls-and-acl).

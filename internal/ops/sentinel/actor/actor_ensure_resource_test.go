@@ -19,6 +19,7 @@ package actor
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -609,4 +610,101 @@ func TestEnsureNodePortServiceFitsTheOldType(t *testing.T) {
 	assert.Nil(t, a.ensureService(ctx, inst, logr.Discard()))
 	assert.Contains(t, types, corev1.ServiceTypeClusterIP, "the overwrites changed, so the Services are updated with their old type first")
 	assert.Contains(t, types, corev1.ServiceTypeNodePort)
+}
+
+// aclConfigMap returns the ACL ConfigMap of the sentinel demo, with the names of the password
+// secrets of its default user.
+func aclConfigMap(t *testing.T, secrets ...string) *corev1.ConfigMap {
+	defaultUser := map[string]any{"name": "default", "role": "Developer", "rules": []any{
+		map[string]any{"categories": []string{"all"}, "keyPatterns": []string{"*"}, "channels": []string{"*"}},
+	}}
+	if secrets[0] != "" {
+		defaultUser["password"] = map[string]string{"secretName": secrets[0]}
+	}
+	for _, name := range secrets[1:] {
+		defaultUser["additionalPasswords"] = []any{map[string]string{"secretName": name}}
+	}
+	data, err := json.Marshal(defaultUser)
+	require.NoError(t, err)
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "rfs-acl-demo", Namespace: "default"},
+		Data:       map[string]string{"default": string(data)},
+	}
+}
+
+// TestEnsureACLConfigMap: the ConfigMap has the password of the sentinel nodes and, once that
+// has changed, the one before it. Another user in it stays as it is.
+func TestEnsureACLConfigMap(t *testing.T) {
+	const app = `{"name":"app","rules":[{"allowedCommands":["sentinel|get-master-addr-by-name"]}]}`
+	for _, tc := range []struct {
+		name   string
+		live   []string // the secrets in the ConfigMap so far, nil if there is none
+		secret string
+		want   []string // the secrets written, nil for nothing
+	}{
+		{"new instance", nil, "first", []string{"first"}},
+		{"new instance without a password", nil, "", []string{""}},
+		{"no change", []string{"second", "first"}, "second", nil},
+		{"no password, no change", []string{""}, "", nil},
+		{"another secret", []string{"first"}, "second", []string{"second", "first"}},
+		{"another one again", []string{"second", "first"}, "third", []string{"third", "second"}},
+		{"first password", []string{""}, "first", []string{"first"}},
+		{"password removed", []string{"first"}, "", []string{"", "first"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, clientMock := context.Background(), &mocks.ClientSet{}
+			if tc.live == nil {
+				clientMock.On("GetConfigMap", ctx, "default", "rfs-acl-demo").Return(nil, kerrors.NewNotFound(schema.GroupResource{}, ""))
+			} else {
+				live := aclConfigMap(t, tc.live...)
+				live.Data["app"] = app
+				clientMock.On("GetConfigMap", ctx, "default", "rfs-acl-demo").Return(live, nil)
+			}
+			var written *corev1.ConfigMap
+			for _, method := range []string{"CreateIfNotExistsConfigMap", "UpdateConfigMap"} {
+				clientMock.On(method, ctx, "default", mock.Anything).
+					Run(func(args mock.Arguments) { written = args.Get(2).(*corev1.ConfigMap) }).Return(nil)
+			}
+
+			inst := testutil.NewFakeSentinelInstance(&v1alpha1.Sentinel{
+				ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"},
+				Spec:       v1alpha1.SentinelSpec{Access: v1alpha1.SentinelInstanceAccess{DefaultPasswordSecret: tc.secret}},
+			})
+			a := &actorEnsureResource{client: clientMock, logger: logr.Discard()}
+			require.Nil(t, a.ensureACLConfigMap(ctx, inst, logr.Discard()))
+			if tc.want == nil {
+				assert.Nil(t, written)
+				return
+			}
+			require.NotNil(t, written)
+			assert.Equal(t, "rfs-acl-demo", written.Name)
+			assert.JSONEq(t, aclConfigMap(t, tc.want...).Data["default"], written.Data["default"])
+			if tc.live != nil {
+				assert.Equal(t, app, written.Data["app"])
+			}
+		})
+	}
+}
+
+// TestSentinelNodesWaitForTheACLConfigMap: no sentinel node restarts with another password
+// before the ConfigMap tells its clients of it.
+func TestSentinelNodesWaitForTheACLConfigMap(t *testing.T) {
+	clientMock := &mocks.ClientSet{}
+	for _, method := range []string{"CreateOrUpdateServiceAccount", "CreateOrUpdateRole", "CreateOrUpdateRoleBinding"} {
+		clientMock.On(method, mock.Anything, "default", mock.Anything).Return(nil).Maybe()
+	}
+	clientMock.On("CreateOrUpdateClusterRole", mock.Anything, mock.Anything).Return(nil).Maybe()
+	clientMock.On("GetClusterRoleBinding", mock.Anything, mock.Anything).Return(nil, kerrors.NewNotFound(schema.GroupResource{}, "")).Maybe()
+	clientMock.On("CreateClusterRoleBinding", mock.Anything, mock.Anything).Return(nil).Maybe()
+	clientMock.On("GetConfigMap", mock.Anything, "default", "rfs-demo").Return(&corev1.ConfigMap{}, nil)
+	clientMock.On("UpdateIfConfigMapChanged", mock.Anything, mock.Anything).Return(nil)
+	clientMock.On("GetConfigMap", mock.Anything, "default", "rfs-acl-demo").Return(aclConfigMap(t, "first"), nil)
+	clientMock.On("UpdateConfigMap", mock.Anything, "default", mock.Anything).Return(fmt.Errorf("no answer"))
+
+	inst := testutil.NewFakeSentinelInstance(&v1alpha1.Sentinel{
+		ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"},
+		Spec:       v1alpha1.SentinelSpec{Replicas: 3, Access: v1alpha1.SentinelInstanceAccess{DefaultPasswordSecret: "second"}},
+	})
+	// a call for the StatefulSet is not expected, and would panic
+	require.NotNil(t, NewEnsureResourceActor(clientMock, logr.Discard()).Do(context.Background(), inst))
 }
