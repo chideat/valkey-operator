@@ -32,7 +32,10 @@ if [ "$MONITOR_POLICY" = "sentinel" ]; then
     fi
     
     echo "## check and do failover"
-    addr=$(/opt/valkey-helper sentinel failover --escape "${ANNOUNCE_PORT}" --escape "${ANNOUNCE_IP}:${ANNOUNCE_PORT}" --escape "[${ANNOUNCE_IP}]:${ANNOUNCE_PORT}" --timeout 120)
+    # With sentinel nodes that do not answer, the lookup uses all of its time. It has to be over
+    # before the startup probe ends the container, 120 s after the start at the earliest. On top
+    # come up to 5 s for a connection attempt under way and 10 s for the questions to the data nodes.
+    addr=$(/opt/valkey-helper sentinel failover --escape "${ANNOUNCE_PORT}" --escape "${ANNOUNCE_IP}:${ANNOUNCE_PORT}" --escape "[${ANNOUNCE_IP}]:${ANNOUNCE_PORT}" --timeout 100)
     code=$?
     # 3 is sentinel.ExitCodeNoPrimary: another data node has the data and none is the master.
     # Started now, this node would be a master without that data, so the container ends here
