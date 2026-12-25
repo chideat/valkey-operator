@@ -430,6 +430,41 @@ func (s *SentinelMonitor) AllNodeMonitored(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// MultipleMaster checks if the sentinel nodes are monitoring different masters and will not agree on
+// one by themselves. A sentinel node takes over the master of another one only if that comes with a
+// higher config epoch, and only a failover raises the epoch. With one master at the highest epoch the
+// others follow, as they do while a failover is spread. Nodes that were registered with different
+// masters have the same epoch, and each of them keeps its own.
+func (s *SentinelMonitor) MultipleMaster(ctx context.Context) (bool, error) {
+	if s == nil || len(s.nodes) == 0 {
+		return false, ErrNoUseableNode
+	}
+
+	var (
+		maxEpoch int64
+		masters  = map[string]struct{}{}
+	)
+	for _, node := range s.nodes {
+		master, err := node.MonitoringMaster(ctx, s.groupName)
+		if err == ErrNoMaster {
+			continue
+		} else if err != nil {
+			return false, err
+		} else if master.IsFailovering() {
+			return false, ErrDoFailover
+		}
+
+		if master.ConfigEpoch > maxEpoch {
+			maxEpoch = master.ConfigEpoch
+			clear(masters)
+		}
+		if master.ConfigEpoch == maxEpoch {
+			masters[master.Address()] = struct{}{}
+		}
+	}
+	return len(masters) > 1, nil
+}
+
 func (s *SentinelMonitor) UpdateConfig(ctx context.Context, params map[string]string) error {
 	if s == nil || len(s.nodes) == 0 {
 		return ErrNoUseableNode
