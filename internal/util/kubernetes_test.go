@@ -1655,10 +1655,18 @@ func TestIsServiceChanged(t *testing.T) {
 		}
 	}
 
+	ipFamily := func(family corev1.IPFamily) func(svc *corev1.Service) {
+		return func(svc *corev1.Service) {
+			svc.Spec.IPFamilies = []corev1.IPFamily{family}
+			svc.Spec.IPFamilyPolicy = ptr.To(corev1.IPFamilyPolicySingleStack)
+		}
+	}
+
 	tests := []struct {
-		name     string
-		modify   func(svc *corev1.Service)
-		expected bool
+		name      string
+		modifyOld func(svc *corev1.Service)
+		modify    func(svc *corev1.Service)
+		expected  bool
 	}{
 		{
 			name:     "identical services",
@@ -1714,11 +1722,49 @@ func TestIsServiceChanged(t *testing.T) {
 			},
 			expected: true,
 		},
+		{
+			// An instance without an IP family preference: the API server filled in the
+			// families of the live Service, the generated one has none.
+			name:      "IP families filled in by the API server",
+			modifyOld: ipFamily(corev1.IPv4Protocol),
+			modify:    func(_ *corev1.Service) {},
+			expected:  false,
+		},
+		{
+			// The sentinel node port path passes the live Service first.
+			name:     "IP families filled in by the API server, live Service first",
+			modify:   ipFamily(corev1.IPv4Protocol),
+			expected: false,
+		},
+		{
+			name:      "the same IP family",
+			modifyOld: ipFamily(corev1.IPv4Protocol),
+			modify:    ipFamily(corev1.IPv4Protocol),
+			expected:  false,
+		},
+		{
+			name:      "IP family change",
+			modifyOld: ipFamily(corev1.IPv4Protocol),
+			modify:    ipFamily(corev1.IPv6Protocol),
+			expected:  true,
+		},
+		{
+			name:      "IP family policy change",
+			modifyOld: ipFamily(corev1.IPv4Protocol),
+			modify: func(svc *corev1.Service) {
+				ipFamily(corev1.IPv4Protocol)(svc)
+				svc.Spec.IPFamilyPolicy = ptr.To(corev1.IPFamilyPolicyPreferDualStack)
+			},
+			expected: true,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			old := base()
+			if tt.modifyOld != nil {
+				tt.modifyOld(old)
+			}
 			newSvc := base()
 			tt.modify(newSvc)
 			result := IsServiceChanged(newSvc, old, logger)
