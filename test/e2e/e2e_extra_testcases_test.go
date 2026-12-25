@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -662,6 +663,68 @@ func init() {
 		append(
 			commonAdditionalSpecs("failover"),
 			[]Spec{
+				{
+					// The operator reaches new sentinel nodes one at a time. The first was registered with
+					// a quorum of 1, could keep it, and could then begin a failover when only its own
+					// connection to the primary was broken. Here one node is given that quorum.
+					Name:   "a sentinel node with a quorum of 1 gets that of the majority",
+					Labels: []string{"failover", "config"},
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						before, err := sentinelNodeMasters(ctx, inst)
+						Expect(err).To(Succeed())
+						Expect(before).To(HaveLen(int(inst.Spec.Sentinel.Replicas)))
+
+						password, err := sentinelPassword(ctx, inst)
+						Expect(err).To(Succeed())
+						c, err := newSentinelNodeClient(ctx, inst, password)
+						Expect(err).To(Succeed())
+						defer c.Close()
+						Expect(c.Do(ctx, c.B().Arbitrary("SENTINEL", "SET", "mymaster", "quorum", "1").Build()).Error()).To(Succeed())
+
+						var after []map[string]string
+						Eventually(func() ([]map[string]string, error) {
+							var err error
+							after, err = sentinelNodeMasters(ctx, inst)
+							return after, err
+						}).WithTimeout(time.Minute).WithPolling(time.Second * 2).Should(HaveEach(HaveKeyWithValue("quorum", "2")))
+
+						// This time begins anew when a node is reset or registered again, and until it has
+						// found the replicas and the other nodes then, it cannot fail over.
+						for i := range after {
+							was, err := strconv.Atoi(before[i]["role-reported-time"])
+							Expect(err).To(Succeed())
+							is, err := strconv.Atoi(after[i]["role-reported-time"])
+							Expect(err).To(Succeed())
+							Expect(is).To(BeNumerically(">=", was))
+						}
+					},
+				},
+				{
+					// A quorum that was changed only reached a sentinel node that was registered again.
+					Name:   "a changed sentinel quorum reaches the running nodes",
+					Labels: []string{"failover", "config"},
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						for _, step := range []struct {
+							set  *int32
+							want string
+						}{
+							{set: ptr.To[int32](3), want: "3"},
+							{want: "2"},
+						} {
+							Eventually(func() error {
+								if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+									return err
+								}
+								inst.Spec.Sentinel.Quorum = step.set
+								return k8sClient.Update(ctx, inst)
+							}).WithTimeout(time.Minute).WithPolling(time.Second * 5).Should(Succeed())
+							Eventually(func() ([]map[string]string, error) {
+								return sentinelNodeMasters(ctx, inst)
+							}).WithTimeout(time.Minute).WithPolling(time.Second * 2).Should(HaveEach(HaveKeyWithValue("quorum", step.want)))
+						}
+					},
+				},
 				{
 					// The operator gives the sentinel nodes of every failover instance
 					// it creates a password; without it a client could, among other

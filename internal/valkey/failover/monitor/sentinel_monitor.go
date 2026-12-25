@@ -467,8 +467,28 @@ func (s *SentinelMonitor) UpdateConfig(ctx context.Context, params map[string]st
 				return err
 			}
 		}
+
+		if quorum := s.quorum(); masterNode.Quorum != int32(quorum) {
+			logger.Info("update quorum", "node", node.addr, "quorum", quorum, "current", masterNode.Quorum)
+			// The next pass tries again. The checks that follow in this one must not wait for that.
+			if err := node.UpdateQuorum(ctx, s.groupName, quorum); err != nil {
+				logger.Error(err, "update sentinel quorum failed", "node", node.addr)
+			}
+		}
 	}
 	return nil
+}
+
+// quorum returns how many sentinel nodes have to agree that the master is down: the number that is
+// set, or the majority of all sentinel nodes. The nodes that cannot be reached at the moment count
+// too. Without them a node that was reached alone got a quorum of 1, and with that it can begin a
+// failover when only its own connection to the master is broken.
+func (s *SentinelMonitor) quorum() int {
+	def := s.failover.Definition()
+	if quorum := def.Spec.Sentinel.Quorum; quorum != nil && *quorum > 0 {
+		return int(*quorum)
+	}
+	return 1 + len(def.Status.Monitor.Nodes)/2
 }
 
 func (s *SentinelMonitor) Failover(ctx context.Context) error {
@@ -502,10 +522,7 @@ func (s *SentinelMonitor) Monitor(ctx context.Context, masterNode types.ValkeyNo
 	}
 	logger := s.logger.WithName("monitor")
 
-	quorum := 1 + len(s.nodes)/2
-	if s.failover.Definition().Spec.Sentinel.Quorum != nil {
-		quorum = int(*s.failover.Definition().Spec.Sentinel.Quorum)
-	}
+	quorum := s.quorum()
 
 	configs := map[string]string{
 		"down-after-milliseconds": "30000",
