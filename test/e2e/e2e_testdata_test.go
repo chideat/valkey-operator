@@ -183,7 +183,11 @@ func newSentinelNodeClient(ctx context.Context, inst *rdsv1alpha1.Valkey, passwo
 	if len(senInst.Status.Nodes) == 0 {
 		return nil, fmt.Errorf("sentinel %s reports no nodes", senInst.GetName())
 	}
-	node := senInst.Status.Nodes[0]
+	return dialSentinelNode(ctx, inst, senInst.Status.Nodes[0], password)
+}
+
+// dialSentinelNode connects to the given sentinel node of a failover instance.
+func dialSentinelNode(ctx context.Context, inst *rdsv1alpha1.Valkey, node core.ValkeyNode, password string) (valkey.Client, error) {
 	options := valkey.ClientOption{
 		InitAddress:       []string{net.JoinHostPort(node.IP, node.Port)},
 		Password:          password,
