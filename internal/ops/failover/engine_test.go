@@ -91,6 +91,7 @@ func (unmonitoredMonitor) Replicas(ctx context.Context) ([]*valkey.SentinelMonit
 }
 func (unmonitoredMonitor) Inited(ctx context.Context) (bool, error)           { return true, nil }
 func (unmonitoredMonitor) AllNodeMonitored(ctx context.Context) (bool, error) { return false, nil }
+func (unmonitoredMonitor) MultipleMaster(ctx context.Context) (bool, error)   { return false, nil }
 func (unmonitoredMonitor) UpdateConfig(ctx context.Context, params map[string]string) error {
 	return nil
 }

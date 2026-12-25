@@ -176,11 +176,15 @@ func TestCandidatePickerTakesAStoppingNodeWhenItAloneHasData(t *testing.T) {
 	}
 }
 
-// fakeHealSentinel is a monitor whose sentinel nodes agree on a primary.
+// fakeHealSentinel is a monitor whose sentinel nodes agree on a primary. With multiple set only the
+// majority of them does, and another one has a different primary.
 type fakeHealSentinel struct {
 	types.FailoverMonitor
-	master    *vkcli.SentinelMonitorNode
-	monitored []string
+	master      *vkcli.SentinelMonitorNode
+	multiple    bool
+	multipleErr error
+	monitorErr  error
+	monitored   []string
 }
 
 func (f *fakeHealSentinel) Master(context.Context, ...bool) (*vkcli.SentinelMonitorNode, error) {
@@ -190,9 +194,12 @@ func (f *fakeHealSentinel) Inited(context.Context) (bool, error) { return true, 
 func (f *fakeHealSentinel) Replicas(context.Context) ([]*vkcli.SentinelMonitorNode, error) {
 	return nil, nil
 }
+func (f *fakeHealSentinel) MultipleMaster(context.Context) (bool, error) {
+	return f.multiple, f.multipleErr
+}
 func (f *fakeHealSentinel) Monitor(_ context.Context, node types.ValkeyNode) error {
 	f.monitored = append(f.monitored, node.GetName())
-	return nil
+	return f.monitorErr
 }
 
 // healNode is a ready data node; master is the address it replicates from, "" for none.
@@ -258,6 +265,7 @@ func TestHealMonitorDoesNotBindANodeWithDataToAPrimaryWithout(t *testing.T) {
 		name          string
 		primary       *testutil.FakeValkeyNode
 		other         *testutil.FakeValkeyNode
+		multiple      bool
 		wantReplicaOf []string
 		wantMonitored []string
 		wantCommand   actor.Command
@@ -265,6 +273,12 @@ func TestHealMonitorDoesNotBindANodeWithDataToAPrimaryWithout(t *testing.T) {
 		{name: "a primary with data is registered as the primary instead",
 			primary:       healNode("empty", primaryIP, core.NodeRoleMaster, 0, "100", ""),
 			other:         healNode("full", otherIP, core.NodeRoleMaster, 1000, "101", ""),
+			wantMonitored: []string{"full"},
+			wantCommand:   ops.CommandRequeue},
+		{name: "also when a sentinel node has the primary with data already",
+			primary:       healNode("empty", primaryIP, core.NodeRoleMaster, 0, "100", ""),
+			other:         healNode("full", otherIP, core.NodeRoleMaster, 1000, "101", ""),
+			multiple:      true,
 			wantMonitored: []string{"full"},
 			wantCommand:   ops.CommandRequeue},
 		{name: "a replica with data is bound to a primary without data, as before: the primary may have been emptied on purpose",
@@ -283,7 +297,7 @@ func TestHealMonitorDoesNotBindANodeWithDataToAPrimaryWithout(t *testing.T) {
 	a := &actorHealMaster{logger: logr.Discard()}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mon := &fakeHealSentinel{master: &vkcli.SentinelMonitorNode{IP: primaryIP, Port: "6379", Flags: "master"}}
+			mon := &fakeHealSentinel{master: &vkcli.SentinelMonitorNode{IP: primaryIP, Port: "6379", Flags: "master"}, multiple: tt.multiple}
 			inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{}).WithNodes(tt.primary, tt.other).WithMonitor(mon)
 
 			res := a.Do(context.Background(), inst)
@@ -294,6 +308,56 @@ func TestHealMonitorDoesNotBindANodeWithDataToAPrimaryWithout(t *testing.T) {
 			}
 			assert.Equal(t, tt.wantReplicaOf, tt.other.ReplicaOfs())
 			assert.Equal(t, tt.wantMonitored, mon.monitored)
+		})
+	}
+}
+
+// With two of three sentinel nodes on one primary the actor found nothing to do, while the engine
+// sent it here because the third one had another. The instance stayed in Initializing until that
+// node took its primary for down.
+func TestHealMonitorBringsTheSentinelNodesTogether(t *testing.T) {
+	const primaryIP, replicaIP = "10.0.0.1", "10.0.0.2"
+	tests := []struct {
+		name          string
+		mon           *fakeHealSentinel
+		wantMonitored []string
+		wantRequeue   bool
+		wantErr       error
+		wantEvents    int
+	}{
+		{name: "a sentinel node has another primary",
+			mon:           &fakeHealSentinel{multiple: true},
+			wantMonitored: []string{"primary"},
+			wantRequeue:   true,
+			wantEvents:    1},
+		{name: "all have the same or will have it soon", mon: &fakeHealSentinel{}},
+		{name: "a sentinel node cannot be asked",
+			mon:         &fakeHealSentinel{multipleErr: assert.AnError},
+			wantRequeue: true,
+			wantErr:     assert.AnError},
+		{name: "the primary cannot be registered",
+			mon:           &fakeHealSentinel{multiple: true, monitorErr: assert.AnError},
+			wantMonitored: []string{"primary"},
+			wantRequeue:   true,
+			wantErr:       assert.AnError},
+	}
+	a := &actorHealMaster{logger: logr.Discard()}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.mon.master = &vkcli.SentinelMonitorNode{IP: primaryIP, Port: "6379", Flags: "master"}
+			inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{}).WithMonitor(tt.mon).WithNodes(
+				healNode("replica", replicaIP, core.NodeRoleReplica, 1000, "101", primaryIP),
+				healNode("primary", primaryIP, core.NodeRoleMaster, 1000, "100", ""))
+
+			res := a.Do(context.Background(), inst)
+			if tt.wantRequeue {
+				assert.Equal(t, ops.CommandRequeue, res.NextCommand())
+				assert.ErrorIs(t, res.Err(), tt.wantErr)
+			} else {
+				assert.Nil(t, res)
+			}
+			assert.Equal(t, tt.wantMonitored, tt.mon.monitored)
+			assert.Len(t, inst.Events(), tt.wantEvents)
 		})
 	}
 }

@@ -93,7 +93,7 @@ func (a *actorHealMaster) Do(ctx context.Context, val types.Instance) *actor.Act
 	monitorMaster, err := instMonitor.Master(ctx)
 	if err != nil {
 		if errors.Is(err, monitor.ErrMultipleMaster) {
-			// TODO: try fix multiple master
+			// one of them is picked, and the sentinel nodes with another one get it further down
 			monitorMaster, _ = instMonitor.Master(ctx, true)
 			if monitorMaster == nil {
 				logger.Error(err, "multi masters found, sentinel split brain")
@@ -312,6 +312,23 @@ func (a *actorHealMaster) Do(ctx context.Context, val types.Instance) *actor.Act
 					logger.Error(err, "failed to rebind replica, rejoin in next reconcile")
 					continue
 				}
+			}
+
+			// The master is that of the majority. A sentinel node that was registered with another
+			// one never takes this one over by itself, and the instance does not become ready
+			// before all have the same, so that node is registered again.
+			if multiple, err := instMonitor.MultipleMaster(ctx); err != nil {
+				logger.Error(err, "failed to check if the sentinel nodes agree on the master")
+				return actor.RequeueWithError(err)
+			} else if multiple {
+				if err := instMonitor.Monitor(ctx, masterCandidate); err != nil {
+					logger.Error(err, "failed to init sentinel")
+					return actor.RequeueWithError(err)
+				}
+				addr := net.JoinHostPort(masterCandidate.DefaultIP().String(), strconv.Itoa(masterCandidate.Port()))
+				logger.Info("sentinel nodes had different masters, setup master node", "addr", addr)
+				inst.SendEventf(corev1.EventTypeWarning, config.EventSetupMaster, "setup sentinels with master %s", addr)
+				return actor.Requeue()
 			}
 		} else {
 			logger.Info("node is flaged not to failover", "node", masterCandidate.GetName())

@@ -20,10 +20,12 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
 	rdsv1alpha1 "github.com/chideat/valkey-operator/api/rds/v1alpha1"
+	"github.com/chideat/valkey-operator/internal/builder/aclbuilder"
 	pkgversion "github.com/chideat/valkey-operator/pkg/version"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -350,4 +352,83 @@ func getFailoverSentinelInst(ctx context.Context, inst *rdsv1alpha1.Valkey) *v1a
 	var senInst v1alpha1.Sentinel
 	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), &senInst)).To(Succeed())
 	return &senInst
+}
+
+// sentinelNodePrimaries returns the address of the primary each sentinel node of a failover instance has.
+func sentinelNodePrimaries(ctx context.Context, inst *rdsv1alpha1.Valkey) ([]string, error) {
+	masters, err := sentinelNodeMasters(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	var primaries []string
+	for _, master := range masters {
+		primaries = append(primaries, net.JoinHostPort(master["ip"], master["port"]))
+	}
+	return primaries, nil
+}
+
+// splitSentinelNodes registers the sentinel nodes of a failover instance anew, the first of them with
+// a replica as its primary, and returns the address of the primary the others get. A new instance can
+// look like that when the operator reaches its sentinel nodes one at a time and picks another data node
+// in between: they differ, and all of them are at config epoch 0.
+func splitSentinelNodes(ctx context.Context, inst *rdsv1alpha1.Valkey) (primary string) {
+	var replica string
+	for _, node := range inst.Status.Nodes {
+		switch node.Role {
+		case "master":
+			primary = net.JoinHostPort(node.IP, node.Port)
+		case "slave", "replica":
+			replica = net.JoinHostPort(node.IP, node.Port)
+		}
+	}
+	Expect(replica).NotTo(BeEmpty())
+	Expect(sentinelNodePrimaries(ctx, inst)).To(HaveEach(primary))
+
+	password, err := sentinelPassword(ctx, inst)
+	Expect(err).To(Succeed())
+	var operator corev1.Secret
+	Expect(k8sClient.Get(ctx, client.ObjectKey{
+		Namespace: inst.GetNamespace(),
+		Name:      aclbuilder.GenerateACLOperatorSecretName(core.ValkeyFailover, inst.GetName()),
+	}, &operator)).To(Succeed())
+
+	nodes := getFailoverSentinelInst(ctx, inst).Status.Nodes
+	quorum := strconv.Itoa(1 + len(nodes)/2)
+	var clients []valkey.Client
+	for _, node := range nodes {
+		c, err := dialSentinelNode(ctx, inst, node, password)
+		Expect(err).To(Succeed())
+		defer c.Close()
+		clients = append(clients, c)
+	}
+	// All of them forget the primary before one is registered. After a failover they have it at a
+	// higher epoch, and a node that still had it would pass it on to the ones registered anew. If the
+	// operator comes in between and registers them itself, it is done again.
+	Eventually(func() error {
+		for _, c := range clients {
+			_ = c.Do(ctx, c.B().Arbitrary("SENTINEL", "REMOVE", "mymaster").Build()).Error()
+		}
+		for i, c := range clients {
+			addr := primary
+			if i == 0 {
+				addr = replica
+			}
+			ip, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return err
+			}
+			sentinel := func(args ...string) valkey.Completed { return c.B().Arbitrary("SENTINEL").Args(args...).Build() }
+			for _, res := range c.DoMulti(ctx,
+				sentinel("MONITOR", "mymaster", ip, port, quorum),
+				sentinel("SET", "mymaster", "auth-user", string(operator.Data["username"])),
+				sentinel("SET", "mymaster", "auth-pass", string(operator.Data["password"])),
+			) {
+				if err := res.Error(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}).WithTimeout(time.Minute).WithPolling(time.Second).Should(Succeed())
+	return primary
 }
