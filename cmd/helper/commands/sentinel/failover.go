@@ -35,6 +35,11 @@ import (
 func checkReadyToFailover(ctx context.Context, nodes []string, name string, senAuthInfo *valkey.AuthInfo, logger logr.Logger) ([]string, error) {
 	var healthyNodes []string
 	for _, node := range nodes {
+		// A connection attempt has a time of its own and does not end with ctx. When the time is
+		// up no further node is asked, or the time of the lookup would grow with their number.
+		if ctx.Err() != nil {
+			break
+		}
 		if err := func() error {
 			senClient := valkey.NewValkeyClient(node, *senAuthInfo)
 			defer senClient.Close()
@@ -232,7 +237,10 @@ func Failover(ctx context.Context, c *cli.Context, client *kubernetes.Clientset,
 			return err
 		} else if err != nil {
 			logger.Error(err, "do failover failed")
-			time.Sleep(time.Second * 5)
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second * 5):
+			}
 			continue
 		}
 

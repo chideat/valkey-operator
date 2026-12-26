@@ -617,6 +617,124 @@ func init() {
 					},
 				},
 				{
+					// A data pod looks for the primary before it starts the server, and without the
+					// sentinel nodes that takes about a minute. A pod that was deleted in that time went on,
+					// started the server, and was gone only after its grace period of 300 seconds.
+					Name:    "a data pod that looks for the primary ends when it is deleted",
+					Labels:  []string{"failover", "sentinel-outage"},
+					Timeout: 30 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, valkeyDefaultPassword)
+						_, replica := getSentinelReplicaInfo(ctx, inst)
+						Expect(replica).NotTo(BeEmpty())
+
+						By("keeping the sentinel nodes away")
+						back := keepSentinelPodsAway(ctx, inst)
+						defer back()
+
+						By("restarting the replica")
+						killPod(ctx, testNamespace, replica)
+						waitServerContainerRunning(ctx, replica)
+
+						By("deleting the new pod while it looks for the primary")
+						start := time.Now()
+						killPod(ctx, testNamespace, replica)
+						Expect(time.Since(start)).To(BeNumerically("<", 2*time.Minute))
+
+						By("letting the sentinel nodes come back")
+						back()
+						time.Sleep(time.Minute)
+						waitInstanceStatusReady(ctx, inst, time.Minute*15)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, valkeyDefaultPassword)
+					},
+				},
+				{
+					// The order of a roll, by hand and while no sentinel node is there: the replica is
+					// restarted, and once it is ready the primary is stopped, the ordinary way and with
+					// its preStop hook. The restarted pod cannot ask the sentinel nodes for the primary.
+					// The other pod has all the data until it is stopped, so whatever the instance does
+					// about it, the data has to be there afterwards. This spec and the next one run
+					// last, because a failure leaves the instance without its data.
+					Name:    "restarting the data pods without the sentinel nodes keeps the data",
+					Labels:  []string{"failover", "sentinel-outage"},
+					Timeout: 40 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, valkeyDefaultPassword)
+						primary, replica := getSentinelReplicaInfo(ctx, inst)
+						Expect(primary).NotTo(BeEmpty())
+						Expect(replica).NotTo(BeEmpty())
+
+						By("keeping the sentinel nodes away")
+						back := keepSentinelPodsAway(ctx, inst)
+						defer back()
+
+						By("restarting the replica")
+						killPod(ctx, testNamespace, replica)
+						if !waitPodReady(ctx, replica, time.Minute*4) {
+							// a pod that waits for the sentinel nodes is not ready, and a roll would
+							// not go on to the primary before it is
+							By("letting the sentinel nodes come back, for the replica is not ready without them")
+							back()
+							Expect(waitPodReady(ctx, replica, time.Minute*10)).To(BeTrue())
+						}
+
+						By("stopping the primary, as a roll does once the other pod is ready")
+						Expect(k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: primary, Namespace: testNamespace}})).To(Succeed())
+						time.Sleep(time.Second * 15)
+
+						By("letting the sentinel nodes come back")
+						back()
+						time.Sleep(time.Minute)
+						waitInstanceStatusReady(ctx, inst, time.Minute*15)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, valkeyDefaultPassword)
+					},
+				},
+				{
+					// The primary is stopped while no sentinel node is there, and the replica is left as
+					// it is: it has all the data, and nobody can make it the primary. The pod that takes
+					// the place of the primary has no data and cannot ask the sentinel nodes. If it starts
+					// as a primary, it has the address of the old one where that address is kept, as with
+					// node ports, and the replica loads its empty data set. Whatever the pod does while
+					// the sentinel nodes are away, the data has to be there afterwards.
+					Name:    "stopping the primary without the sentinel nodes keeps the data",
+					Labels:  []string{"failover", "sentinel-outage"},
+					Timeout: 40 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, valkeyDefaultPassword)
+						primary, replica := getSentinelReplicaInfo(ctx, inst)
+						Expect(primary).NotTo(BeEmpty())
+						Expect(replica).NotTo(BeEmpty())
+
+						By("keeping the sentinel nodes away")
+						back := keepSentinelPodsAway(ctx, inst)
+						defer back()
+
+						By("stopping the primary")
+						killPod(ctx, testNamespace, primary)
+						// The new pod looks for a primary for about a minute. If it then starts as one,
+						// the replica needs a moment to find it and to load its data set.
+						if waitPodReady(ctx, primary, time.Minute*3) {
+							time.Sleep(time.Second * 30)
+						} else {
+							// It waits for the replica to become the primary. Its container has to last
+							// until the startup probe ends it, after 120 seconds at the earliest. One that
+							// ends by itself leaves the next one only the rest of that time.
+							Eventually(func() (time.Duration, error) {
+								return serverContainerLasted(ctx, primary)
+							}).WithTimeout(time.Minute * 3).WithPolling(time.Second * 5).Should(BeNumerically(">=", time.Second*110))
+						}
+
+						By("letting the sentinel nodes come back")
+						back()
+						time.Sleep(time.Minute)
+						waitInstanceStatusReady(ctx, inst, time.Minute*15)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, valkeyDefaultPassword)
+					},
+				},
+				{
 					Name:   "delete failover extra instance",
 					Labels: []string{"failover", "delete"},
 					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {

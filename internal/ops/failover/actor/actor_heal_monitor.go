@@ -198,6 +198,16 @@ func (a *actorHealMaster) Do(ctx context.Context, val types.Instance) *actor.Act
 				logger.Error(fmt.Errorf("candicate master not ready"), "selected master node is not ready", "node", masterCandidate.GetName())
 				return actor.Requeue()
 			}
+			if masterCandidate.Role() != core.NodeRoleMaster && masterCandidate.Config()["replica-priority"] != "0" {
+				// A replica is made the primary before it is registered, not in a later pass. The
+				// sentinel nodes take a primary that says it is a replica for down once
+				// down-after-milliseconds has passed, and then fail over to any replica they know,
+				// also to a node that has just started and has no data yet.
+				if err := masterCandidate.ReplicaOf(ctx, "NO", "ONE"); err != nil {
+					logger.Error(err, "failed to setup replicaof", "node", masterCandidate.GetName())
+					return actor.RequeueWithError(err)
+				}
+			}
 			if err := instMonitor.Monitor(ctx, masterCandidate); err != nil {
 				logger.Error(err, "failed to init sentinel")
 				return actor.RequeueWithError(err)
@@ -280,6 +290,22 @@ func (a *actorHealMaster) Do(ctx context.Context, val types.Instance) *actor.Act
 					continue
 				}
 
+				if node.Role() == core.NodeRoleMaster && node.Info().Dbsize > 0 && masterCandidate.Info().Dbsize == 0 {
+					// Two primaries, and the one the monitor knows has no data. As its replica the
+					// other one would load an empty data set, and its data may be the only copy. The
+					// monitor follows the data instead: the node is registered, and the primary
+					// without data is bound to it in a later pass. A replica is bound as before: its
+					// primary may have been emptied on purpose, and then its own data has to go too.
+					logger.Info("node with data is not link to the master without data, register it instead", "node", node.GetName(), "current master", masterAddr)
+					if err := instMonitor.Monitor(ctx, node); err != nil {
+						logger.Error(err, "failed to init sentinel")
+						return actor.RequeueWithError(err)
+					}
+					addr := net.JoinHostPort(node.DefaultIP().String(), strconv.Itoa(node.Port()))
+					inst.SendEventf(corev1.EventTypeWarning, config.EventSetupMaster, "setup sentinels with master %s", addr)
+					return actor.Requeue()
+				}
+
 				logger.Info("node is not link to master", "node", node.GetName(), "current listening", bindedMasterAddr, "current master", masterAddr)
 				if err := node.ReplicaOf(ctx, monitorMaster.IP, monitorMaster.Port); err != nil {
 					logger.Error(err, "failed to rebind replica, rejoin in next reconcile")
@@ -288,6 +314,24 @@ func (a *actorHealMaster) Do(ctx context.Context, val types.Instance) *actor.Act
 			}
 		} else {
 			logger.Info("node is flaged not to failover", "node", masterCandidate.GetName())
+			// The primary is stopping, and it hands over only to a replica. A node without data that
+			// is not its replica started without finding it, and is all that is left once the primary
+			// is gone. A node with data is not touched: in a hand-over it may be the next primary.
+			if masterCandidate.Info().Dbsize > 0 {
+				for _, node := range inst.Nodes() {
+					if !node.IsReady() || node.GetName() == masterCandidate.GetName() || node.Info().Dbsize > 0 {
+						continue
+					}
+					if net.JoinHostPort(node.ConfigedMasterIP(), node.ConfigedMasterPort()) == monitorMaster.Address() ||
+						(monitorMaster.Port != "6379" && node.ConfigedMasterPort() == monitorMaster.Port) {
+						continue
+					}
+					logger.Info("node without data is not link to the stopping master", "node", node.GetName(), "current master", monitorMaster.Address())
+					if err := node.ReplicaOf(ctx, monitorMaster.IP, monitorMaster.Port); err != nil {
+						logger.Error(err, "failed to rebind replica, rejoin in next reconcile")
+					}
+				}
+			}
 			return actor.Requeue()
 		}
 	}
@@ -299,6 +343,8 @@ func (a *actorHealMaster) candidatePicker(ctx context.Context, nodes []types.Val
 	// 1. new create instance, should select one node as master
 	// 2. sentinel is new created, should check who is the master, or how can do as a master
 
+	// A node that is stopping is left out, unless it alone has data: see below.
+	var stopping types.ValkeyNode
 	tmpNodes := nodes
 	nodes = nodes[0:0]
 	for _, node := range tmpNodes {
@@ -306,7 +352,13 @@ func (a *actorHealMaster) candidatePicker(ctx context.Context, nodes []types.Val
 			a.logger.Error(err, "failed to refresh node", "node", node.GetName())
 			continue
 		}
-		if !node.IsReady() || node.Config()["replica-priority"] == "0" {
+		if !node.IsReady() {
+			continue
+		}
+		if node.Config()["replica-priority"] == "0" {
+			if node.Info().Dbsize > 0 && (stopping == nil || node.Info().Dbsize > stopping.Info().Dbsize) {
+				stopping = node
+			}
 			continue
 		}
 		nodes = append(nodes, node)
@@ -393,6 +445,12 @@ func (a *actorHealMaster) candidatePicker(ctx context.Context, nodes []types.Val
 			}
 		}
 		return readyNodes[0]
+	}
+
+	// No node that stays has data. If one that is stopping has, the others get it from that one:
+	// with a node without data as the primary, the node with data would be made its replica.
+	if stopping != nil {
+		return stopping
 	}
 
 	// selected uptime longest node as master
