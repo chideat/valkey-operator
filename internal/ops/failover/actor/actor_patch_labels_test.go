@@ -46,6 +46,7 @@ func (m *mockFailoverMonitor) Replicas(ctx context.Context) ([]*valkey.SentinelM
 }
 func (m *mockFailoverMonitor) Inited(ctx context.Context) (bool, error)           { return true, nil }
 func (m *mockFailoverMonitor) AllNodeMonitored(ctx context.Context) (bool, error) { return true, nil }
+func (m *mockFailoverMonitor) MultipleMaster(ctx context.Context) (bool, error)   { return false, nil }
 func (m *mockFailoverMonitor) UpdateConfig(ctx context.Context, params map[string]string) error {
 	return nil
 }

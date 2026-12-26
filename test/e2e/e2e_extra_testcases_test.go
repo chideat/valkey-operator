@@ -765,6 +765,27 @@ func init() {
 					},
 				},
 				{
+					// The sentinel nodes of a new instance can end up with different primaries. None of
+					// them takes over the primary of another one, and the instance stays in Initializing
+					// until they have the same. Here one of them has the replica. After 50 seconds or
+					// more it takes that for down, and only then does the operator register the nodes
+					// anew without looking for this. It looks every 15 seconds.
+					Name:    "sentinel nodes with different primaries are brought together",
+					Labels:  []string{"failover", "resilience"},
+					Timeout: 15 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						primary := splitSentinelNodes(ctx, inst)
+						Eventually(func() ([]string, error) {
+							return sentinelNodePrimaries(ctx, inst)
+						}).WithTimeout(time.Second * 45).WithPolling(time.Second * 2).Should(HaveEach(primary))
+
+						waitInstanceStatusReady(ctx, inst, time.Minute*5)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+					},
+				},
+				{
 					// A data pod looks for the primary before it starts the server, and without the
 					// sentinel nodes that takes about a minute. A pod that was deleted in that time went on,
 					// started the server, and was gone only after its grace period of 300 seconds.

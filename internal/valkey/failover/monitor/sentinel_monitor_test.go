@@ -18,6 +18,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/alicebob/miniredis/v2/server"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
 	"github.com/chideat/valkey-operator/pkg/kubernetes/clientset/mocks"
+	vkcli "github.com/chideat/valkey-operator/pkg/valkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -82,6 +84,71 @@ func TestNewSentinelMonitor_PasswordFallback(t *testing.T) {
 			mon, err := NewSentinelMonitor(ctx, clientMock, inst)
 			require.NoError(t, err)
 			assert.Len(t, mon.nodes, 1, "the sentinel node must be usable")
+		})
+	}
+}
+
+// fakeMasterClient answers SENTINEL MASTER like a sentinel node with the given master.
+type fakeMasterClient struct {
+	vkcli.ValkeyClient
+	ip, flags string
+	epoch     int
+	err       error
+}
+
+func (f *fakeMasterClient) Do(context.Context, string, ...any) (any, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	var reply []any
+	for _, v := range []string{"ip", f.ip, "port", "6379", "flags", f.flags, "config-epoch", strconv.Itoa(f.epoch)} {
+		reply = append(reply, []byte(v))
+	}
+	return reply, nil
+}
+
+// Sentinel nodes that were registered with different masters keep them: a sentinel node takes
+// over another master only with a higher config epoch, and all of them have the same. The
+// operator must see that. It must not see it while a failover is spread, or it would register
+// the nodes that already have the new master with the old one.
+func TestMultipleMaster(t *testing.T) {
+	const first, second = "10.0.0.1", "10.0.0.2"
+	master := func(ip string, epoch int) *fakeMasterClient {
+		return &fakeMasterClient{ip: ip, flags: "master", epoch: epoch}
+	}
+	noMaster := &fakeMasterClient{err: errors.New("ERR No such master with that name")}
+	tests := []struct {
+		name    string
+		nodes   []*fakeMasterClient
+		want    bool
+		wantErr error
+	}{
+		{name: "one master", nodes: []*fakeMasterClient{master(first, 0), master(first, 0), master(first, 0)}},
+		{name: "one master, and a node that does not know its epoch yet", nodes: []*fakeMasterClient{master(first, 4), master(first, 0)}},
+		{name: "a new instance registered with two masters", want: true,
+			nodes: []*fakeMasterClient{master(first, 0), master(first, 0), master(second, 0)}},
+		{name: "two masters after a failover", want: true,
+			nodes: []*fakeMasterClient{master(first, 4), master(first, 4), master(second, 4)}},
+		{name: "a failover reached one node first", nodes: []*fakeMasterClient{master(first, 4), master(first, 4), master(second, 5)}},
+		{name: "a failover reached all nodes but one", nodes: []*fakeMasterClient{master(second, 5), master(first, 4), master(second, 5)}},
+		{name: "a node that is behind does not hide two masters", want: true,
+			nodes: []*fakeMasterClient{master(first, 0), master(first, 4), master(second, 4)}},
+		{name: "a node without a master", nodes: []*fakeMasterClient{noMaster, master(first, 0), master(first, 0)}},
+		{name: "a node that is failing over", wantErr: ErrDoFailover,
+			nodes: []*fakeMasterClient{master(first, 0), {ip: second, flags: "s_down,o_down,master,failover_in_progress"}}},
+		{name: "a node that does not answer", wantErr: assert.AnError,
+			nodes: []*fakeMasterClient{master(first, 0), master(second, 0), {err: assert.AnError}}},
+		{name: "no node", wantErr: ErrNoUseableNode},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mon := &SentinelMonitor{groupName: "mymaster"}
+			for _, client := range tt.nodes {
+				mon.nodes = append(mon.nodes, &SentinelNode{client: client})
+			}
+			got, err := mon.MultipleMaster(context.Background())
+			assert.ErrorIs(t, err, tt.wantErr)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
