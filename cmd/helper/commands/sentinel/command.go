@@ -263,7 +263,7 @@ func NewCommand(ctx context.Context) *cli.Command {
 					&cli.IntFlag{
 						Name:  "timeout",
 						Usage: "Timeout for get master address",
-						Value: 120,
+						Value: 100,
 					},
 				},
 				Action: func(c *cli.Context) error {
@@ -279,7 +279,23 @@ func NewCommand(ctx context.Context) *cli.Command {
 					ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 					defer cancel()
 
-					return Failover(ctx, c, client, logger)
+					addr, err := findPrimary(ctx, lookupPause, func() error {
+						return Failover(ctx, c, client, logger)
+					}, func() (string, bool) {
+						if hasDataSet(dataDir) {
+							return "", false
+						}
+						// The sentinel nodes named no primary, and the node has no data set to load. As
+						// a primary it has no data, so it first asks the data nodes that are running.
+						ctx, cancel := context.WithTimeout(context.Background(), AskDataNodesTimeout)
+						defer cancel()
+						return AskDataNodes(ctx, c, client, logger)
+					})
+					if addr != "" {
+						logger.Info("the sentinel nodes named no master, a running data node is the master", "master", addr)
+						fmt.Println(addr)
+					}
+					return err
 				},
 			},
 			{
