@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"strings"
@@ -11,11 +12,13 @@ import (
 	rdsv1alpha1 "github.com/chideat/valkey-operator/api/rds/v1alpha1"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
 	"github.com/chideat/valkey-operator/internal/builder"
+	"github.com/chideat/valkey-operator/internal/builder/aclbuilder"
 	"github.com/chideat/valkey-operator/internal/builder/clusterbuilder"
 	"github.com/chideat/valkey-operator/internal/builder/failoverbuilder"
 	"github.com/chideat/valkey-operator/internal/builder/sentinelbuilder"
 	"github.com/chideat/valkey-operator/internal/util"
 	security "github.com/chideat/valkey-operator/pkg/security/password"
+	"github.com/chideat/valkey-operator/pkg/types/user"
 	"github.com/chideat/valkey-operator/test/utils"
 	"github.com/valkey-io/valkey-go"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -183,7 +186,11 @@ func newSentinelNodeClient(ctx context.Context, inst *rdsv1alpha1.Valkey, passwo
 	if len(senInst.Status.Nodes) == 0 {
 		return nil, fmt.Errorf("sentinel %s reports no nodes", senInst.GetName())
 	}
-	node := senInst.Status.Nodes[0]
+	return dialSentinelNode(ctx, inst, senInst.Status.Nodes[0], password)
+}
+
+// dialSentinelNode connects to the given sentinel node of a failover instance.
+func dialSentinelNode(ctx context.Context, inst *rdsv1alpha1.Valkey, node core.ValkeyNode, password string) (valkey.Client, error) {
 	options := valkey.ClientOption{
 		InitAddress:       []string{net.JoinHostPort(node.IP, node.Port)},
 		Password:          password,
@@ -201,6 +208,225 @@ func newSentinelNodeClient(ctx context.Context, inst *rdsv1alpha1.Valkey, passwo
 		}
 	}
 	return valkey.NewClient(options)
+}
+
+// keepSentinelPodsAway deletes the sentinel pods of a failover instance, and every new one the
+// StatefulSet makes, until the function it returns is called: an outage of all sentinel nodes.
+// It returns once none of them answers any more.
+func keepSentinelPodsAway(ctx context.Context, inst *rdsv1alpha1.Valkey) (back func()) {
+	var senInst v1alpha1.Sentinel
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), &senInst)).To(Succeed())
+	Expect(senInst.Status.Nodes).NotTo(BeEmpty())
+	var addrs []string
+	for _, node := range senInst.Status.Nodes {
+		addrs = append(addrs, net.JoinHostPort(node.IP, node.Port))
+	}
+
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			var pods corev1.PodList
+			if err := k8sClient.List(ctx, &pods, client.InNamespace(inst.GetNamespace()),
+				client.MatchingLabels(sentinelbuilder.GenerateSelectorLabels(inst.GetName()))); err == nil {
+				for i := range pods.Items {
+					if pods.Items[i].DeletionTimestamp == nil {
+						_ = k8sClient.Delete(ctx, &pods.Items[i], client.GracePeriodSeconds(0))
+					}
+				}
+			}
+			select {
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			// a new pod cannot answer this soon: its init container runs first
+			case <-time.After(time.Second * 3):
+			}
+		}
+	}()
+	var once bool
+	back = func() {
+		if !once {
+			once = true
+			close(stop)
+			<-done
+		}
+	}
+
+	// a deleted pod goes on answering for a while
+	quiet := 0
+	Eventually(func() int {
+		for _, addr := range addrs {
+			if conn, err := net.DialTimeout("tcp", addr, time.Second*2); err == nil {
+				_ = conn.Close()
+				quiet = 0
+				return quiet
+			}
+		}
+		quiet += 1
+		return quiet
+	}).WithTimeout(time.Minute * 3).WithPolling(time.Second * 2).Should(BeNumerically(">=", 5))
+	return back
+}
+
+// waitPodReady waits until the pod of that name is ready, and tells whether it was in time.
+func waitPodReady(ctx context.Context, name string, timeout time.Duration) bool {
+	for end := time.Now().Add(timeout); time.Now().Before(end); time.Sleep(time.Second * 2) {
+		var pod corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &pod); err != nil || pod.DeletionTimestamp != nil {
+			continue
+		}
+		for _, cond := range pod.Status.Conditions {
+			if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// serverContainerLasted returns how long the server container of the data pod of that name had run
+// when it ended the last time, or 0 if it has not ended yet.
+func serverContainerLasted(ctx context.Context, name string) (time.Duration, error) {
+	var pod corev1.Pod
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &pod); err != nil {
+		return 0, err
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		if ended := status.LastTerminationState.Terminated; status.Name == builder.ServerContainerName && ended != nil {
+			return ended.FinishedAt.Sub(ended.StartedAt.Time), nil
+		}
+	}
+	return 0, nil
+}
+
+// waitServerContainerRunning waits until the server container of the data pod of that name runs.
+// The start script comes first in it, so the server need not be up yet.
+func waitServerContainerRunning(ctx context.Context, name string) {
+	Eventually(func() bool {
+		var pod corev1.Pod
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: name}, &pod); err != nil || pod.DeletionTimestamp != nil {
+			return false
+		}
+		for _, status := range pod.Status.ContainerStatuses {
+			if status.Name == builder.ServerContainerName {
+				return status.State.Running != nil
+			}
+		}
+		return false
+	}).WithTimeout(time.Minute * 3).WithPolling(time.Second).Should(BeTrue())
+}
+
+// nameSentinelPassword has the sentinel nodes of a failover instance use the password in the
+// named secret, or none if the name is empty.
+func nameSentinelPassword(ctx context.Context, inst *rdsv1alpha1.Valkey, secretName string) {
+	Eventually(func() error {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+			return err
+		}
+		inst.Spec.Sentinel.Access.DefaultPasswordSecret = secretName
+		return k8sClient.Update(ctx, inst)
+	}).WithTimeout(time.Minute).WithPolling(time.Second * 5).Should(Succeed())
+	// inst is what admission made of the update
+	Expect(inst.Spec.Sentinel.Access.DefaultPasswordSecret).To(Equal(secretName))
+}
+
+// waitSentinelPassword waits until every sentinel node of a failover instance requires the
+// password it names or, if it names none, takes a client without one.
+func waitSentinelPassword(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+	password, err := sentinelPassword(ctx, inst)
+	Expect(err).To(Succeed())
+	takes := func(node core.ValkeyNode, password string) bool {
+		c, err := dialSentinelNode(ctx, inst, node, password)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	}
+	Eventually(func() (int, error) {
+		var senInst v1alpha1.Sentinel
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), &senInst); err != nil {
+			return 0, err
+		}
+		count := 0
+		for _, node := range senInst.Status.Nodes {
+			// A node without a password takes any, so the right one alone proves nothing.
+			if takes(node, password) && (password == "" || !takes(node, "")) {
+				count++
+			}
+		}
+		return count, nil
+	}).WithTimeout(time.Minute * 10).WithPolling(time.Second * 5).Should(BeNumerically(">=", int(inst.Spec.Sentinel.Replicas)))
+}
+
+// instanceACLUsers returns the users in the ACL ConfigMap of the data nodes or, with the sentinel
+// arch, of the sentinel nodes of an instance.
+func instanceACLUsers(ctx context.Context, inst *rdsv1alpha1.Valkey, arch core.Arch) map[string]user.User {
+	var cm corev1.ConfigMap
+	Expect(k8sClient.Get(ctx, client.ObjectKey{
+		Namespace: inst.GetNamespace(),
+		Name:      aclbuilder.GenerateACLConfigMapName(arch, inst.GetName()),
+	}, &cm)).To(Succeed())
+	users := map[string]user.User{}
+	for name, data := range cm.Data {
+		var u user.User
+		Expect(json.Unmarshal([]byte(data), &u)).To(Succeed(), "user %s in %s", name, cm.GetName())
+		users[name] = u
+	}
+	return users
+}
+
+// tryACLRules gives the rules of a user to a user made up for it on every sentinel node, and
+// returns the first refusal.
+func tryACLRules(ctx context.Context, inst *rdsv1alpha1.Valkey, u user.User) error {
+	password, err := sentinelPassword(ctx, inst)
+	if err != nil {
+		return err
+	}
+	var senInst v1alpha1.Sentinel
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), &senInst); err != nil {
+		return err
+	}
+	const name = "e2e-rules"
+	args := []string{"SETUSER", name, "reset"}
+	for _, rule := range u.Rules {
+		args = append(args, strings.Fields(rule.Encode())...)
+	}
+	for _, node := range senInst.Status.Nodes {
+		c, err := dialSentinelNode(ctx, inst, node, password)
+		if err != nil {
+			return err
+		}
+		err = c.Do(ctx, c.B().Arbitrary("ACL").Args(args...).Build()).Error()
+		_ = c.Do(ctx, c.B().Arbitrary("ACL").Args("DELUSER", name).Build()).Error()
+		c.Close()
+		if err != nil {
+			return fmt.Errorf("sentinel node %s refuses %q: %w", node.PodName, args[3:], err)
+		}
+	}
+	return nil
+}
+
+// checkSentinelACLUsers checks the ACL ConfigMap of the sentinel nodes: the default user has the
+// password the instance names and, if there is one, the previous one, and the sentinel nodes take
+// the rules of every user in it.
+func checkSentinelACLUsers(ctx context.Context, inst *rdsv1alpha1.Valkey, previousSecret string) {
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+	users := instanceACLUsers(ctx, inst, core.ValkeySentinel)
+	Expect(users).To(HaveKey(user.DefaultUserName))
+
+	defaultUser := users[user.DefaultUserName]
+	Expect(defaultUser.GetPassword().GetSecretName()).To(Equal(inst.Spec.Sentinel.Access.DefaultPasswordSecret))
+	previous := ""
+	for _, p := range defaultUser.AdditionalPasswords {
+		previous += p.GetSecretName()
+	}
+	Expect(previous).To(Equal(previousSecret))
+
+	for name, u := range users {
+		Expect(tryACLRules(ctx, inst, u)).To(Succeed(), "user %s", name)
+	}
 }
 
 func deleteInstance(ctx context.Context, inst *rdsv1alpha1.Valkey) {

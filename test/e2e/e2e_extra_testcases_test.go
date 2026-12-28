@@ -20,13 +20,16 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/chideat/valkey-operator/api/core"
 	rdsv1alpha1 "github.com/chideat/valkey-operator/api/rds/v1alpha1"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
+	"github.com/chideat/valkey-operator/internal/util"
 	security "github.com/chideat/valkey-operator/pkg/security/password"
+	"github.com/chideat/valkey-operator/pkg/types/user"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -663,6 +666,68 @@ func init() {
 			commonAdditionalSpecs("failover"),
 			[]Spec{
 				{
+					// The operator reaches new sentinel nodes one at a time. The first was registered with
+					// a quorum of 1, could keep it, and could then begin a failover when only its own
+					// connection to the primary was broken. Here one node is given that quorum.
+					Name:   "a sentinel node with a quorum of 1 gets that of the majority",
+					Labels: []string{"failover", "config"},
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						before, err := sentinelNodeMasters(ctx, inst)
+						Expect(err).To(Succeed())
+						Expect(before).To(HaveLen(int(inst.Spec.Sentinel.Replicas)))
+
+						password, err := sentinelPassword(ctx, inst)
+						Expect(err).To(Succeed())
+						c, err := newSentinelNodeClient(ctx, inst, password)
+						Expect(err).To(Succeed())
+						defer c.Close()
+						Expect(c.Do(ctx, c.B().Arbitrary("SENTINEL", "SET", "mymaster", "quorum", "1").Build()).Error()).To(Succeed())
+
+						var after []map[string]string
+						Eventually(func() ([]map[string]string, error) {
+							var err error
+							after, err = sentinelNodeMasters(ctx, inst)
+							return after, err
+						}).WithTimeout(time.Minute).WithPolling(time.Second * 2).Should(HaveEach(HaveKeyWithValue("quorum", "2")))
+
+						// This time begins anew when a node is reset or registered again, and until it has
+						// found the replicas and the other nodes then, it cannot fail over.
+						for i := range after {
+							was, err := strconv.Atoi(before[i]["role-reported-time"])
+							Expect(err).To(Succeed())
+							is, err := strconv.Atoi(after[i]["role-reported-time"])
+							Expect(err).To(Succeed())
+							Expect(is).To(BeNumerically(">=", was))
+						}
+					},
+				},
+				{
+					// A quorum that was changed only reached a sentinel node that was registered again.
+					Name:   "a changed sentinel quorum reaches the running nodes",
+					Labels: []string{"failover", "config"},
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						for _, step := range []struct {
+							set  *int32
+							want string
+						}{
+							{set: ptr.To[int32](3), want: "3"},
+							{want: "2"},
+						} {
+							Eventually(func() error {
+								if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst); err != nil {
+									return err
+								}
+								inst.Spec.Sentinel.Quorum = step.set
+								return k8sClient.Update(ctx, inst)
+							}).WithTimeout(time.Minute).WithPolling(time.Second * 5).Should(Succeed())
+							Eventually(func() ([]map[string]string, error) {
+								return sentinelNodeMasters(ctx, inst)
+							}).WithTimeout(time.Minute).WithPolling(time.Second * 2).Should(HaveEach(HaveKeyWithValue("quorum", step.want)))
+						}
+					},
+				},
+				{
 					// The operator gives the sentinel nodes of every failover instance
 					// it creates a password; without it a client could, among other
 					// things, run SENTINEL FAILOVER.
@@ -684,6 +749,60 @@ func init() {
 					},
 				},
 				{
+					// The ACL of the two kinds of node is not the same. A sentinel has few of the
+					// commands of a data node and refuses a rule that names any other, and with one
+					// in its ACL file it does not even start.
+					Name:   "sentinel takes the users of its own ACL ConfigMap only",
+					Labels: []string{"failover", "auth", "sentinel-acl"},
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						checkSentinelACLUsers(ctx, inst, "")
+
+						dataUsers := instanceACLUsers(ctx, inst, core.ValkeyFailover)
+						Expect(dataUsers).To(HaveKey(user.DefaultOperatorUserName))
+						Expect(instanceACLUsers(ctx, inst, core.ValkeySentinel)).NotTo(HaveKey(user.DefaultOperatorUserName))
+						Expect(tryACLRules(ctx, inst, dataUsers[user.DefaultOperatorUserName])).To(MatchError(ContainSubstring("Unknown command")))
+					},
+				},
+				{
+					// From one password to none, and from none to another. The sentinel nodes take
+					// it one after another, and in between the operator and the data pods have to
+					// get on with both kinds. The operator restarts the data pods at the same time,
+					// so the primary stops while the sentinel nodes differ. It still has to hand
+					// over, or an instance without storage, as this one is by default, loses its data.
+					Name:    "changing the sentinel password keeps the data",
+					Labels:  []string{"failover", "auth", "sentinel-password"},
+					Timeout: 30 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+
+						By("removing the password")
+						generated := inst.Spec.Sentinel.Access.DefaultPasswordSecret
+						nameSentinelPassword(ctx, inst, "")
+						waitSentinelPassword(ctx, inst)
+						waitInstanceStatusReady(ctx, inst, time.Minute*5)
+						checkSentinelACLUsers(ctx, inst, generated)
+
+						By("setting a first password")
+						secret := &corev1.Secret{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:            fmt.Sprintf("%s-sentinel-password", inst.GetName()),
+								Namespace:       inst.GetNamespace(),
+								OwnerReferences: util.BuildOwnerReferences(inst),
+							},
+							Data: map[string][]byte{"password": []byte(valkeyDefaultSenPassword)},
+						}
+						Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+						nameSentinelPassword(ctx, inst, secret.GetName())
+						waitSentinelPassword(ctx, inst)
+						waitInstanceStatusReady(ctx, inst, time.Minute*5)
+						checkSentinelACLUsers(ctx, inst, "")
+
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+					},
+				},
+				{
 					Name:    "sentinel promotes replica when master is killed",
 					Labels:  []string{"failover", "resilience"},
 					Timeout: 15 * time.Minute,
@@ -698,6 +817,145 @@ func init() {
 						waitInstanceStatusReady(ctx, inst, time.Minute*10)
 						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
 						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+					},
+				},
+				{
+					// The sentinel nodes of a new instance can end up with different primaries. None of
+					// them takes over the primary of another one, and the instance stays in Initializing
+					// until they have the same. Here one of them has the replica. After 50 seconds or
+					// more it takes that for down, and only then does the operator register the nodes
+					// anew without looking for this. It looks every 15 seconds.
+					Name:    "sentinel nodes with different primaries are brought together",
+					Labels:  []string{"failover", "resilience"},
+					Timeout: 15 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						primary := splitSentinelNodes(ctx, inst)
+						Eventually(func() ([]string, error) {
+							return sentinelNodePrimaries(ctx, inst)
+						}).WithTimeout(time.Second * 45).WithPolling(time.Second * 2).Should(HaveEach(primary))
+
+						waitInstanceStatusReady(ctx, inst, time.Minute*5)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+					},
+				},
+				{
+					// A data pod looks for the primary before it starts the server, and without the
+					// sentinel nodes that takes about a minute. A pod that was deleted in that time went on,
+					// started the server, and was gone only after its grace period of 300 seconds.
+					Name:    "a data pod that looks for the primary ends when it is deleted",
+					Labels:  []string{"failover", "sentinel-outage"},
+					Timeout: 30 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						_, replica := getSentinelReplicaInfo(ctx, inst)
+						Expect(replica).NotTo(BeEmpty())
+
+						By("keeping the sentinel nodes away")
+						back := keepSentinelPodsAway(ctx, inst)
+						defer back()
+
+						By("restarting the replica")
+						killPod(ctx, testNamespace, replica)
+						waitServerContainerRunning(ctx, replica)
+
+						By("deleting the new pod while it looks for the primary")
+						start := time.Now()
+						killPod(ctx, testNamespace, replica)
+						Expect(time.Since(start)).To(BeNumerically("<", 2*time.Minute))
+
+						By("letting the sentinel nodes come back")
+						back()
+						time.Sleep(time.Minute)
+						waitInstanceStatusReady(ctx, inst, time.Minute*15)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+					},
+				},
+				{
+					// The order of a roll, by hand and while no sentinel node is there: the replica is
+					// restarted, and once it is ready the primary is stopped, the ordinary way and with
+					// its preStop hook. The restarted pod cannot ask the sentinel nodes for the primary.
+					// The other pod has all the data until it is stopped, so whatever the instance does
+					// about it, the data has to be there afterwards. This spec and the next one run
+					// last, because a failure leaves the instance without its data.
+					Name:    "restarting the data pods without the sentinel nodes keeps the data",
+					Labels:  []string{"failover", "sentinel-outage"},
+					Timeout: 40 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						primary, replica := getSentinelReplicaInfo(ctx, inst)
+						Expect(primary).NotTo(BeEmpty())
+						Expect(replica).NotTo(BeEmpty())
+
+						By("keeping the sentinel nodes away")
+						back := keepSentinelPodsAway(ctx, inst)
+						defer back()
+
+						By("restarting the replica")
+						killPod(ctx, testNamespace, replica)
+						if !waitPodReady(ctx, replica, time.Minute*4) {
+							// a pod that waits for the sentinel nodes is not ready, and a roll would
+							// not go on to the primary before it is
+							By("letting the sentinel nodes come back, for the replica is not ready without them")
+							back()
+							Expect(waitPodReady(ctx, replica, time.Minute*10)).To(BeTrue())
+						}
+
+						By("stopping the primary, as a roll does once the other pod is ready")
+						Expect(k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: primary, Namespace: testNamespace}})).To(Succeed())
+						time.Sleep(time.Second * 15)
+
+						By("letting the sentinel nodes come back")
+						back()
+						time.Sleep(time.Minute)
+						waitInstanceStatusReady(ctx, inst, time.Minute*15)
+						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+					},
+				},
+				{
+					// The primary is stopped while no sentinel node is there, and the replica is left as
+					// it is: it has all the data, and nobody can make it the primary. The pod that takes
+					// the place of the primary has no data and cannot ask the sentinel nodes. If it starts
+					// as a primary, it has the address of the old one where that address is kept, as with
+					// node ports, and the replica loads its empty data set. Whatever the pod does while
+					// the sentinel nodes are away, the data has to be there afterwards.
+					Name:    "stopping the primary without the sentinel nodes keeps the data",
+					Labels:  []string{"failover", "sentinel-outage"},
+					Timeout: 40 * time.Minute,
+					Func: func(ctx context.Context, inst *rdsv1alpha1.Valkey) {
+						Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(inst), inst)).To(Succeed())
+						checkInstanceWrite(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
+						primary, replica := getSentinelReplicaInfo(ctx, inst)
+						Expect(primary).NotTo(BeEmpty())
+						Expect(replica).NotTo(BeEmpty())
+
+						By("keeping the sentinel nodes away")
+						back := keepSentinelPodsAway(ctx, inst)
+						defer back()
+
+						By("stopping the primary")
+						killPod(ctx, testNamespace, primary)
+						// The new pod looks for a primary for about a minute. If it then starts as one,
+						// the replica needs a moment to find it and to load its data set.
+						if waitPodReady(ctx, primary, time.Minute*3) {
+							time.Sleep(time.Second * 30)
+						} else {
+							// It waits for the replica to become the primary. Its container has to last
+							// until the startup probe ends it, after 120 seconds at the earliest. One that
+							// ends by itself leaves the next one only the rest of that time.
+							Eventually(func() (time.Duration, error) {
+								return serverContainerLasted(ctx, primary)
+							}).WithTimeout(time.Minute * 3).WithPolling(time.Second * 5).Should(BeNumerically(">=", time.Second*110))
+						}
+
+						By("letting the sentinel nodes come back")
+						back()
+						time.Sleep(time.Minute)
+						waitInstanceStatusReady(ctx, inst, time.Minute*15)
 						checkInstanceRead(ctx, inst, valkeyDefaultUsername, defaultUserPassword(ctx, inst))
 					},
 				},

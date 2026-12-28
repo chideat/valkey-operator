@@ -30,6 +30,7 @@ type FailoverMonitor interface {
 	Replicas(ctx context.Context) ([]*valkey.SentinelMonitorNode, error)
 	Inited(ctx context.Context) (bool, error)
 	AllNodeMonitored(ctx context.Context) (bool, error)
+	MultipleMaster(ctx context.Context) (bool, error)
 	UpdateConfig(ctx context.Context, params map[string]string) error
 	Failover(ctx context.Context) error
 	Monitor(ctx context.Context, node ValkeyNode) error

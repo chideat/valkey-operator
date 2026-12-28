@@ -53,7 +53,12 @@ type FakeValkeyNode struct {
 	port         int
 	role         core.NodeRole
 	replicaOfErr error
+	replicaOfs   []string
+	config       map[string]string
+	masterIP     string
+	masterPort   string
 	info         vkcli.NodeInfo
+	version      version.ValkeyVersion
 	ready        bool
 	setupErr     error
 	setupRefuse  string
@@ -75,6 +80,12 @@ func NewFakeValkeyNode(name, ip string, port int, role core.NodeRole) *FakeValke
 // WithInfo sets what Info returns, such as the dbsize and the uptime.
 func (m *FakeValkeyNode) WithInfo(info vkcli.NodeInfo) *FakeValkeyNode {
 	m.info = info
+	return m
+}
+
+// WithVersion sets what CurrentVersion returns (defaults to 8.0 when unset).
+func (m *FakeValkeyNode) WithVersion(v version.ValkeyVersion) *FakeValkeyNode {
+	m.version = v
 	return m
 }
 
@@ -101,30 +112,51 @@ func (m *FakeValkeyNode) WithSetupRefusing(key string) *FakeValkeyNode {
 
 // Setups returns the commands each Setup call received, in order.
 func (m *FakeValkeyNode) Setups() [][]any { return m.setups }
+
+// WithConfig sets what Config returns, such as the replica-priority.
+func (m *FakeValkeyNode) WithConfig(config map[string]string) *FakeValkeyNode {
+	m.config = config
+	return m
+}
+
+// WithMaster sets the primary the node is configured to replicate from.
+func (m *FakeValkeyNode) WithMaster(ip, port string) *FakeValkeyNode {
+	m.masterIP, m.masterPort = ip, port
+	return m
+}
+
+// ReplicaOfs returns the address of each ReplicaOf call, in order.
+func (m *FakeValkeyNode) ReplicaOfs() []string { return m.replicaOfs }
+
 // WithReplicaOfErr makes ReplicaOf return the given error.
 func (m *FakeValkeyNode) WithReplicaOfErr(err error) *FakeValkeyNode {
 	m.replicaOfErr = err
 	return m
 }
 
-func (m *FakeValkeyNode) GetObjectKind() schema.ObjectKind      { return nil }
-func (m *FakeValkeyNode) Definition() *corev1.Pod               { return nil }
-func (m *FakeValkeyNode) ID() string                            { return m.GetName() }
-func (m *FakeValkeyNode) Index() int                            { return 0 }
-func (m *FakeValkeyNode) IsConnected() bool                     { return true }
-func (m *FakeValkeyNode) IsTerminating() bool                   { return false }
-func (m *FakeValkeyNode) IsMasterLinkUp() bool                  { return true }
-func (m *FakeValkeyNode) IsReady() bool                         { return true }
-func (m *FakeValkeyNode) IsJoined() bool                        { return true }
-func (m *FakeValkeyNode) MasterID() string                      { return "" }
-func (m *FakeValkeyNode) IsMasterFailed() bool                  { return false }
-func (m *FakeValkeyNode) CurrentVersion() version.ValkeyVersion { return version.ValkeyVersion("8.0") }
-func (m *FakeValkeyNode) IsACLApplied() bool                    { return true }
-func (m *FakeValkeyNode) Role() core.NodeRole                   { return m.role }
-func (m *FakeValkeyNode) Slots() *slot.Slots                    { return nil }
-func (m *FakeValkeyNode) Config() map[string]string             { return nil }
-func (m *FakeValkeyNode) ConfigedMasterIP() string              { return "" }
-func (m *FakeValkeyNode) ConfigedMasterPort() string            { return "" }
+func (m *FakeValkeyNode) GetObjectKind() schema.ObjectKind { return nil }
+func (m *FakeValkeyNode) Definition() *corev1.Pod          { return nil }
+func (m *FakeValkeyNode) ID() string                       { return m.GetName() }
+func (m *FakeValkeyNode) Index() int                       { return 0 }
+func (m *FakeValkeyNode) IsConnected() bool                { return true }
+func (m *FakeValkeyNode) IsTerminating() bool              { return false }
+func (m *FakeValkeyNode) IsMasterLinkUp() bool             { return true }
+func (m *FakeValkeyNode) IsReady() bool                    { return true }
+func (m *FakeValkeyNode) IsJoined() bool                   { return true }
+func (m *FakeValkeyNode) MasterID() string                 { return "" }
+func (m *FakeValkeyNode) IsMasterFailed() bool             { return false }
+func (m *FakeValkeyNode) CurrentVersion() version.ValkeyVersion {
+	if m.version != "" {
+		return m.version
+	}
+	return version.ValkeyVersion("8.0")
+}
+func (m *FakeValkeyNode) IsACLApplied() bool         { return true }
+func (m *FakeValkeyNode) Role() core.NodeRole        { return m.role }
+func (m *FakeValkeyNode) Slots() *slot.Slots         { return nil }
+func (m *FakeValkeyNode) Config() map[string]string  { return m.config }
+func (m *FakeValkeyNode) ConfigedMasterIP() string   { return m.masterIP }
+func (m *FakeValkeyNode) ConfigedMasterPort() string { return m.masterPort }
 func (m *FakeValkeyNode) Setup(ctx context.Context, margs ...[]any) error {
 	m.setups = append(m.setups, margs...)
 	if n := len(margs); n > 0 && m.setupRefuse != "" && len(margs[n-1]) > 2 && margs[n-1][2] == m.setupRefuse {
@@ -133,6 +165,7 @@ func (m *FakeValkeyNode) Setup(ctx context.Context, margs ...[]any) error {
 	return m.setupErr
 }
 func (m *FakeValkeyNode) ReplicaOf(ctx context.Context, ip, port string) error {
+	m.replicaOfs = append(m.replicaOfs, net.JoinHostPort(ip, port))
 	return m.replicaOfErr
 }
 func (m *FakeValkeyNode) SetACLUser(ctx context.Context, username string, passwords []string, rules string) (any, error) {
