@@ -159,12 +159,37 @@ type ValkeyClient interface {
 }
 
 type AuthConfig struct {
-	Username  string
-	Password  string
-	TLSConfig *tls.Config
+	Username string
+	Password string
+	// FallbackPasswords are tried in turn on a node that refuses Password, for nodes that take
+	// another password one after another. An empty one stands for no password.
+	FallbackPasswords []string
+	TLSConfig         *tls.Config
 }
 
 type AuthInfo = AuthConfig
+
+// authRefusals are the texts by which a node refuses the credentials a client connected
+// with. Which one it sends depends on what the node itself has, and on its version.
+var authRefusals = []string{
+	// the node has a password and the client gave none
+	"NOAUTH Authentication required",
+	// the node has another password; the second is Redis before 6
+	"invalid username-password pair",
+	"invalid password",
+	// the node has no password and the client gave one; the second is Redis before 6
+	"called without any password configured",
+	"Client sent AUTH, but no password is set",
+}
+
+// IsAuthRefused reports whether err is a node's refusal of the credentials of the client, so
+// that the node may still take others. Any other error, such as that of a node that is down,
+// says nothing about the credentials.
+func IsAuthRefused(err error) bool {
+	return err != nil && slices.ContainsFunc(authRefusals, func(text string) bool {
+		return strings.Contains(err.Error(), text)
+	})
+}
 
 type valkeyClient struct {
 	authInfo *AuthConfig
@@ -203,6 +228,19 @@ func NewValkeyClient(addr string, authInfo AuthConfig) ValkeyClient {
 			defer cancel()
 
 			conn, err := redis.DialContext(ctx, "tcp", addr, opts...)
+			for _, password := range authInfo.FallbackPasswords {
+				if err == nil {
+					// a client without a password is refused at its first command only
+					if _, err = redis.DoContext(conn, ctx, "PING"); err == nil {
+						break
+					}
+					_ = conn.Close()
+				}
+				if !IsAuthRefused(err) {
+					break
+				}
+				conn, err = redis.DialContext(ctx, "tcp", addr, append(opts, redis.DialPassword(password))...)
+			}
 			if err != nil {
 				return nil, err
 			}
