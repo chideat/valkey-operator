@@ -159,9 +159,12 @@ type ValkeyClient interface {
 }
 
 type AuthConfig struct {
-	Username  string
-	Password  string
-	TLSConfig *tls.Config
+	Username string
+	Password string
+	// FallbackPasswords are tried in turn on a node that refuses Password, for nodes that take
+	// another password one after another. An empty one stands for no password.
+	FallbackPasswords []string
+	TLSConfig         *tls.Config
 }
 
 type AuthInfo = AuthConfig
@@ -225,6 +228,19 @@ func NewValkeyClient(addr string, authInfo AuthConfig) ValkeyClient {
 			defer cancel()
 
 			conn, err := redis.DialContext(ctx, "tcp", addr, opts...)
+			for _, password := range authInfo.FallbackPasswords {
+				if err == nil {
+					// a client without a password is refused at its first command only
+					if _, err = redis.DoContext(conn, ctx, "PING"); err == nil {
+						break
+					}
+					_ = conn.Close()
+				}
+				if !IsAuthRefused(err) {
+					break
+				}
+				conn, err = redis.DialContext(ctx, "tcp", addr, append(opts, redis.DialPassword(password))...)
+			}
 			if err != nil {
 				return nil, err
 			}
