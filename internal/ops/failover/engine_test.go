@@ -124,3 +124,73 @@ func TestRuleEngine_versionRollStillHealsTheMonitor(t *testing.T) {
 		t.Errorf("isNodesHealthy() = %v, want %s", res, CommandHealMonitor)
 	}
 }
+
+type healthyMonitor struct {
+	unmonitoredMonitor
+	master *valkey.SentinelMonitorNode
+}
+
+func (m healthyMonitor) AllNodeMonitored(context.Context) (bool, error) { return true, nil }
+func (m healthyMonitor) Master(context.Context, ...bool) (*valkey.SentinelMonitorNode, error) {
+	return m.master, nil
+}
+
+type notReadyNode struct {
+	*testutil.FakeValkeyNode
+}
+
+func (notReadyNode) IsReady() bool { return false }
+
+// When the sentinel nodes monitor a node whose role is still replica, waiting for another
+// check to fire lets Sentinel mark the node down after down-after-milliseconds and fail over
+// to any other replica (including one without data). isNodesHealthy must route to HealMonitor.
+func TestRuleEngine_isNodesHealthy_healsMonitoredMasterWithReplicaRole(t *testing.T) {
+	const masterIP = "10.0.0.1"
+	mon := healthyMonitor{master: &valkey.SentinelMonitorNode{IP: masterIP, Port: "6379", Flags: "master"}}
+
+	tests := []struct {
+		name     string
+		node     types.ValkeyNode
+		wantHeal bool
+	}{
+		{
+			name:     "monitored master reporting replica role routes to HealMonitor",
+			node:     testutil.NewFakeValkeyNode("rfr-demo-0", masterIP, 6379, core.NodeRoleReplica).WithConfig(map[string]string{"replica-priority": "100"}),
+			wantHeal: true,
+		},
+		{
+			name: "monitored master reporting master role is healthy",
+			node: testutil.NewFakeValkeyNode("rfr-demo-0", masterIP, 6379, core.NodeRoleMaster).WithConfig(map[string]string{"replica-priority": "100"}),
+		},
+		{
+			name: "stopping monitored node with replica-priority 0 is not promoted",
+			node: testutil.NewFakeValkeyNode("rfr-demo-0", masterIP, 6379, core.NodeRoleReplica).WithConfig(map[string]string{"replica-priority": "0"}),
+		},
+		{
+			name: "not-ready monitored node with unknown role is left alone",
+			node: notReadyNode{testutil.NewFakeValkeyNode("rfr-demo-0", masterIP, 6379, core.NodeRoleNone)},
+		},
+	}
+
+	engine, err := NewRuleEngine(mocks.NewClientSet(t), record.NewFakeRecorder(10), logr.Discard())
+	if err != nil {
+		t.Fatalf("NewRuleEngine() error = %v", err)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{
+				ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "ns"},
+			}).WithNodes(tt.node).WithMonitor(mon)
+
+			res := engine.isNodesHealthy(context.Background(), inst, logr.Discard())
+			if tt.wantHeal {
+				if res == nil || res.NextCommand() != CommandHealMonitor {
+					t.Fatalf("isNodesHealthy() = %v, want %s", res, CommandHealMonitor)
+				}
+			} else if res != nil {
+				t.Fatalf("isNodesHealthy() = %v, want nil", res)
+			}
+		})
+	}
+}
