@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/chideat/valkey-operator/pkg/valkey"
+	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v2"
@@ -149,6 +150,11 @@ func Test_hasDataSet(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, rdbFileName), []byte("REDIS"), 0o600))
 		assert.True(t, hasDataSet(dir))
 	})
+	t.Run("an empty RDB file still counts as one so local data is not blindly discarded", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, rdbFileName), nil, 0o600))
+		assert.True(t, hasDataSet(dir))
+	})
 	t.Run("append-only files are one", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.Mkdir(filepath.Join(dir, aofDirName), 0o700))
@@ -205,5 +211,40 @@ func Test_siblingPodIPs(t *testing.T) {
 	t.Run("an error for a pod that is not there", func(t *testing.T) {
 		_, err := siblingPodIPs(context.Background(), client, namespace, "rfr-demo-9")
 		assert.Error(t, err)
+	})
+}
+
+// Each unreachable sibling dial blocks for the client's 5s dial timeout even after ctx expires.
+// Stopping the loop once ctx is done keeps AskDataNodes bounded before the startup probe fires.
+func Test_askSiblingNodesStopsWhenTimeIsUp(t *testing.T) {
+	t.Run("already cancelled context asks no node", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		asked := 0
+		addr, wait := askSiblingNodes(ctx, []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}, func(context.Context, string) (*dataNode, error) {
+			asked++
+			return nil, errors.New("should not be called")
+		}, logr.Discard())
+		assert.Empty(t, addr)
+		assert.False(t, wait)
+		assert.Zero(t, asked)
+	})
+
+	t.Run("context expiring mid-loop stops asking and uses collected answers", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		var asked []string
+		addr, wait := askSiblingNodes(ctx, []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}, func(_ context.Context, ip string) (*dataNode, error) {
+			asked = append(asked, ip)
+			if ip == "10.0.0.1" {
+				cancel()
+				return &dataNode{addr: "10.0.0.1:6379", info: &valkey.NodeInfo{Role: valkey.MasterRole, Dbsize: 100}}, nil
+			}
+			return nil, errors.New("timeout")
+		}, logr.Discard())
+		assert.Equal(t, []string{"10.0.0.1"}, asked)
+		assert.Equal(t, "10.0.0.1:6379", addr)
+		assert.False(t, wait)
 	})
 }
