@@ -5,6 +5,11 @@ VALKEY_SENTINEL_CONFIG_FILE="/data/sentinel.conf"
 ANNOUNCE_CONFIG_FILE="/data/announce.conf"
 OPERATOR_PASSWORD_FILE="/account/password"
 TLS_DIR="/tls"
+LOG_FIFO="/data/.sentinel-log.fifo"
+
+# This script is the first process of the container, and the kernel drops a signal such a process
+# has no handler for. Handle SIGTERM while helper commands run before valkey-server takes over.
+trap 'exit 143' TERM
 
 cat ${VALKEY_SENTINEL_DEFAULT_CONFIG_FILE} > ${VALKEY_SENTINEL_CONFIG_FILE}
 
@@ -21,7 +26,8 @@ if [ -f ${ANNOUNCE_CONFIG_FILE} ]; then
 fi
 
 # Merge custom configuration
-/opt/valkey-helper sentinel merge-config --local-conf-file "${VALKEY_SENTINEL_CONFIG_FILE}"
+/opt/valkey-helper sentinel merge-config --local-conf-file "${VALKEY_SENTINEL_CONFIG_FILE}" &
+wait $!
 
 # Set up listening IP based on preference
 LISTEN="${POD_IP}"
@@ -65,5 +71,16 @@ fi
 # Set permissions for sentinel configuration
 chmod 0600 ${VALKEY_SENTINEL_CONFIG_FILE}
 
-# Start valkey-server with the constructed arguments
-exec valkey-server ${VALKEY_SENTINEL_CONFIG_FILE} ${ARGS} $@ | sed 's/auth-pass .*/auth-pass ******/'
+# Start valkey-server as PID 1 so it receives SIGTERM directly instead of keeping /bin/sh in a
+# pipeline, while sed masks auth-pass from stdout through a FIFO. Use unbuffered/line-buffered sed
+# when supported so container logs stream immediately instead of waiting for a full stdio buffer.
+rm -f "${LOG_FIFO}"
+mkfifo "${LOG_FIFO}"
+SED_ARGS=""
+if sed -u '' </dev/null >/dev/null 2>&1; then
+    SED_ARGS="-u"
+elif sed -l '' </dev/null >/dev/null 2>&1; then
+    SED_ARGS="-l"
+fi
+sed ${SED_ARGS} 's/auth-pass .*/auth-pass ******/' < "${LOG_FIFO}" &
+exec valkey-server ${VALKEY_SENTINEL_CONFIG_FILE} ${ARGS} $@ > "${LOG_FIFO}"
