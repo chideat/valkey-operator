@@ -289,19 +289,14 @@ func (s *SentinelMonitor) masterPicking(ctx context.Context, inst types.Failover
 			}
 		}
 
-		if node.Info().Dbsize > mostDataSize {
+		if mostDataNode == nil || node.Info().Dbsize > mostDataSize ||
+			(node.Info().Dbsize == mostDataSize && node.Info().UptimeInSeconds > onlineTime) {
 			mostDataSize = node.Info().Dbsize
 			mostDataNode = mnode
 			onlineTime = node.Info().UptimeInSeconds
-		} else if mostDataSize != 0 && node.Info().Dbsize == mostDataSize {
-			// TODO: this many not be the best way to select the most data node
-			if node.Info().UptimeInSeconds > onlineTime {
-				mostDataNode = mnode
-				onlineTime = node.Info().UptimeInSeconds
-			}
 		}
 	}
-	if versions > 0 {
+	if versions > 1 {
 		return maxVersionNode
 	}
 	return mostDataNode
