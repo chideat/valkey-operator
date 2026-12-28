@@ -140,21 +140,27 @@ func getCurrentMaster(ctx context.Context, nodes []string, name string, senAuthI
 	return masterAddr, nil
 }
 
+// isEscaped reports whether masterAddr matches one of the pod's own addresses, either directly
+// or by a non-default port (NodePort) when the pod has moved to another node IP.
+func isEscaped(masterAddr string, escapeAddresses map[string]struct{}) bool {
+	if _, ok := escapeAddresses[masterAddr]; ok {
+		return true
+	}
+	if _, port, err := net.SplitHostPort(masterAddr); err == nil && port != "" && port != "6379" {
+		_, ok := escapeAddresses[port]
+		return ok
+	}
+	return false
+}
+
 func doFailover(ctx context.Context, nodes []string, name string, senAuthInfo *valkey.AuthInfo, escapeAddresses map[string]struct{}, logger logr.Logger) error {
 	if masterAddr, err := getCurrentMaster(ctx, nodes, name, senAuthInfo, logger); err != nil {
 		return err
+	} else if isEscaped(masterAddr, escapeAddresses) {
+		logger.Info("current node is master, try failover", "master", masterAddr)
 	} else {
-		fields := strings.Split(masterAddr, ":")
-		ok2 := fields[len(fields)-1] != "6379"
-		if port := fields[len(fields)-1]; port != "6379" {
-			_, ok2 = escapeAddresses[port]
-		}
-		if _, ok := escapeAddresses[masterAddr]; ok || ok2 {
-			logger.Info("current node is master, try failover", "master", masterAddr)
-		} else {
-			logger.Info("master is not in serve addresses, skip", "master", masterAddr, "escapeAddresses", escapeAddresses)
-			return nil
-		}
+		logger.Info("master is not in serve addresses, skip", "master", masterAddr, "escapeAddresses", escapeAddresses)
+		return nil
 	}
 
 	if _, err := batchDo(ctx, nodes, name, senAuthInfo, 1, logger, func(ctx context.Context, senClient valkey.ValkeyClient) (any, error) {
@@ -165,20 +171,20 @@ func doFailover(ctx context.Context, nodes []string, name string, senAuthInfo *v
 	}
 
 	for j := 0; j < 6; j++ {
+		if ctx.Err() != nil {
+			return context.DeadlineExceeded
+		}
 		if masterAddr, err := getCurrentMaster(ctx, nodes, name, senAuthInfo, logger); err != nil {
 			return err
-		} else {
-			fields := strings.Split(masterAddr, ":")
-			ok2 := false
-			if port := fields[len(fields)-1]; port != "6379" {
-				_, ok2 = escapeAddresses[port]
-			}
-			if _, ok := escapeAddresses[masterAddr]; !ok && !ok2 {
-				logger.Info("failover success", "master", masterAddr)
-				return nil
-			}
+		} else if !isEscaped(masterAddr, escapeAddresses) {
+			logger.Info("failover success", "master", masterAddr)
+			return nil
 		}
-		time.Sleep(time.Second * 5)
+		select {
+		case <-ctx.Done():
+			return context.DeadlineExceeded
+		case <-time.After(time.Second * 5):
+		}
 	}
 	return ErrFailoverRetry
 }
@@ -251,24 +257,21 @@ func Failover(ctx context.Context, c *cli.Context, client *kubernetes.Clientset,
 			}
 			logger.Error(err, "get current master failed")
 			continue
+		} else if isEscaped(masterAddr, escapeAddresses) {
+			logger.Info("current node is master, try failover", "master", masterAddr)
+			select {
+			case <-ctx.Done():
+				return context.DeadlineExceeded
+			case <-time.After(time.Second * 5):
+			}
 		} else {
-			fields := strings.Split(masterAddr, ":")
-			ok2 := false
-			if port := fields[len(fields)-1]; port != "6379" {
-				_, ok2 = escapeAddresses[port]
-			}
-			if _, ok := escapeAddresses[masterAddr]; ok || ok2 {
-				logger.Info("current node is master, try failover", "master", masterAddr)
-				time.Sleep(time.Second * 5)
-			} else {
-				logger.Info("master is not in serve addresses, skip", "master", masterAddr, "escapeAddresses", escapeAddresses)
-				break
-			}
+			logger.Info("master is not in serve addresses, skip", "master", masterAddr, "escapeAddresses", escapeAddresses)
+			break
 		}
 	}
 	if masterAddr == "" {
 		return ErrNoMaster
-	} else if _, ok := escapeAddresses[masterAddr]; ok {
+	} else if isEscaped(masterAddr, escapeAddresses) {
 		logger.Info("try failover failed", "old master", masterAddr)
 		return ErrFailoverAbort
 	} else {

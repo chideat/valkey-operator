@@ -317,6 +317,13 @@ func (g *RuleEngine) isNodesHealthy(ctx context.Context, inst types.FailoverInst
 		logger.Info("master not found on any nodes, maybe master is down")
 		return actor.NewResult(CommandHealMonitor)
 	}
+	if masterNode.IsReady() && masterNode.Role() != core.NodeRoleMaster && masterNode.Config()["replica-priority"] != "0" {
+		// Sentinel takes a monitored primary that reports itself as a replica for down once
+		// down-after-milliseconds has passed, and then fails over to any replica it knows.
+		// Route to HealMonitor immediately so the operator promotes it before that happens.
+		logger.Info("monitored master is not in master role, heal monitor", "node", masterNode.GetName(), "role", masterNode.Role())
+		return actor.NewResult(CommandHealMonitor)
+	}
 
 	now := time.Now()
 	for _, node := range inst.Nodes() {
