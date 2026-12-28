@@ -164,6 +164,11 @@ func (s *ManualMonitor) AllNodeMonitored(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// MultipleMaster is always false, the master is only recorded in the ConfigMap
+func (s *ManualMonitor) MultipleMaster(ctx context.Context) (bool, error) {
+	return false, nil
+}
+
 func (s *ManualMonitor) UpdateConfig(ctx context.Context, params map[string]string) error {
 	return nil
 }

@@ -75,7 +75,7 @@ SENTINEL_PASSWORD=$(kubectl get secret sentinel-acl-my-valkey-default-secret -o 
 ```
 
 !!! note
-    Operator releases after v2.1.0 generate these passwords. See [Passwords](user-guide.md#passwords) for when the `default` user starts to require its password, how to change it, and how to use a Secret of your own.
+    Operator releases after v2.1.0 generate these passwords. See [Passwords](user-guide.md#passwords) for when the `default` user starts to require its password, how to change it, and how to use a Secret of your own. The password of the Sentinel nodes is changed in another way, by naming another Secret: see [The sentinel nodes](user-guide.md#the-sentinel-nodes) before you do.
 
 ## Connect
 

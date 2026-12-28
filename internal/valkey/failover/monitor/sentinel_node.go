@@ -122,6 +122,17 @@ func (sn *SentinelNode) UpdateConfig(ctx context.Context, name string, params ma
 	return err
 }
 
+// UpdateQuorum sets the quorum. Unlike UpdateConfig it does not reset the master: the new quorum
+// counts at once, and a reset makes the node forget the replicas and the other sentinel nodes, and
+// the failover it may be doing.
+func (sn *SentinelNode) UpdateQuorum(ctx context.Context, name string, quorum int) error {
+	if sn == nil || sn.client == nil {
+		return fmt.Errorf("no client")
+	}
+	_, err := sn.client.Do(ctx, "SENTINEL", "SET", name, "quorum", quorum)
+	return err
+}
+
 func (sn *SentinelNode) Monitor(ctx context.Context, name, ip, port string, quorum int, params map[string]string) error {
 	if sn == nil || sn.client == nil {
 		return fmt.Errorf("no client")

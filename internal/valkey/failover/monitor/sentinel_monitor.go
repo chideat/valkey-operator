@@ -284,19 +284,14 @@ func (s *SentinelMonitor) masterPicking(ctx context.Context, inst types.Failover
 			}
 		}
 
-		if node.Info().Dbsize > mostDataSize {
+		if mostDataNode == nil || node.Info().Dbsize > mostDataSize ||
+			(node.Info().Dbsize == mostDataSize && node.Info().UptimeInSeconds > onlineTime) {
 			mostDataSize = node.Info().Dbsize
 			mostDataNode = mnode
 			onlineTime = node.Info().UptimeInSeconds
-		} else if mostDataSize != 0 && node.Info().Dbsize == mostDataSize {
-			// TODO: this many not be the best way to select the most data node
-			if node.Info().UptimeInSeconds > onlineTime {
-				mostDataNode = mnode
-				onlineTime = node.Info().UptimeInSeconds
-			}
 		}
 	}
-	if versions > 0 {
+	if versions > 1 {
 		return maxVersionNode
 	}
 	return mostDataNode
@@ -425,6 +420,41 @@ func (s *SentinelMonitor) AllNodeMonitored(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// MultipleMaster checks if the sentinel nodes are monitoring different masters and will not agree on
+// one by themselves. A sentinel node takes over the master of another one only if that comes with a
+// higher config epoch, and only a failover raises the epoch. With one master at the highest epoch the
+// others follow, as they do while a failover is spread. Nodes that were registered with different
+// masters have the same epoch, and each of them keeps its own.
+func (s *SentinelMonitor) MultipleMaster(ctx context.Context) (bool, error) {
+	if s == nil || len(s.nodes) == 0 {
+		return false, ErrNoUseableNode
+	}
+
+	var (
+		maxEpoch int64
+		masters  = map[string]struct{}{}
+	)
+	for _, node := range s.nodes {
+		master, err := node.MonitoringMaster(ctx, s.groupName)
+		if err == ErrNoMaster {
+			continue
+		} else if err != nil {
+			return false, err
+		} else if master.IsFailovering() {
+			return false, ErrDoFailover
+		}
+
+		if master.ConfigEpoch > maxEpoch {
+			maxEpoch = master.ConfigEpoch
+			clear(masters)
+		}
+		if master.ConfigEpoch == maxEpoch {
+			masters[master.Address()] = struct{}{}
+		}
+	}
+	return len(masters) > 1, nil
+}
+
 func (s *SentinelMonitor) UpdateConfig(ctx context.Context, params map[string]string) error {
 	if s == nil || len(s.nodes) == 0 {
 		return ErrNoUseableNode
@@ -467,8 +497,28 @@ func (s *SentinelMonitor) UpdateConfig(ctx context.Context, params map[string]st
 				return err
 			}
 		}
+
+		if quorum := s.quorum(); masterNode.Quorum != int32(quorum) {
+			logger.Info("update quorum", "node", node.addr, "quorum", quorum, "current", masterNode.Quorum)
+			// The next pass tries again. The checks that follow in this one must not wait for that.
+			if err := node.UpdateQuorum(ctx, s.groupName, quorum); err != nil {
+				logger.Error(err, "update sentinel quorum failed", "node", node.addr)
+			}
+		}
 	}
 	return nil
+}
+
+// quorum returns how many sentinel nodes have to agree that the master is down: the number that is
+// set, or the majority of all sentinel nodes. The nodes that cannot be reached at the moment count
+// too. Without them a node that was reached alone got a quorum of 1, and with that it can begin a
+// failover when only its own connection to the master is broken.
+func (s *SentinelMonitor) quorum() int {
+	def := s.failover.Definition()
+	if quorum := def.Spec.Sentinel.Quorum; quorum != nil && *quorum > 0 {
+		return int(*quorum)
+	}
+	return 1 + len(def.Status.Monitor.Nodes)/2
 }
 
 func (s *SentinelMonitor) Failover(ctx context.Context) error {
@@ -502,10 +552,7 @@ func (s *SentinelMonitor) Monitor(ctx context.Context, masterNode types.ValkeyNo
 	}
 	logger := s.logger.WithName("monitor")
 
-	quorum := 1 + len(s.nodes)/2
-	if s.failover.Definition().Spec.Sentinel.Quorum != nil {
-		quorum = int(*s.failover.Definition().Spec.Sentinel.Quorum)
-	}
+	quorum := s.quorum()
 
 	configs := map[string]string{
 		"down-after-milliseconds": "30000",
