@@ -58,6 +58,7 @@ type FakeValkeyNode struct {
 	masterIP     string
 	masterPort   string
 	info         vkcli.NodeInfo
+	version      version.ValkeyVersion
 }
 
 var _ types.ValkeyNode = (*FakeValkeyNode)(nil)
@@ -75,6 +76,12 @@ func NewFakeValkeyNode(name, ip string, port int, role core.NodeRole) *FakeValke
 // WithInfo sets what Info returns, such as the dbsize and the uptime.
 func (m *FakeValkeyNode) WithInfo(info vkcli.NodeInfo) *FakeValkeyNode {
 	m.info = info
+	return m
+}
+
+// WithVersion sets what CurrentVersion returns (defaults to 8.0 when unset).
+func (m *FakeValkeyNode) WithVersion(v version.ValkeyVersion) *FakeValkeyNode {
+	m.version = v
 	return m
 }
 
@@ -99,18 +106,23 @@ func (m *FakeValkeyNode) WithReplicaOfErr(err error) *FakeValkeyNode {
 	return m
 }
 
-func (m *FakeValkeyNode) GetObjectKind() schema.ObjectKind                { return nil }
-func (m *FakeValkeyNode) Definition() *corev1.Pod                         { return nil }
-func (m *FakeValkeyNode) ID() string                                      { return m.GetName() }
-func (m *FakeValkeyNode) Index() int                                      { return 0 }
-func (m *FakeValkeyNode) IsConnected() bool                               { return true }
-func (m *FakeValkeyNode) IsTerminating() bool                             { return false }
-func (m *FakeValkeyNode) IsMasterLinkUp() bool                            { return true }
-func (m *FakeValkeyNode) IsReady() bool                                   { return true }
-func (m *FakeValkeyNode) IsJoined() bool                                  { return true }
-func (m *FakeValkeyNode) MasterID() string                                { return "" }
-func (m *FakeValkeyNode) IsMasterFailed() bool                            { return false }
-func (m *FakeValkeyNode) CurrentVersion() version.ValkeyVersion           { return version.ValkeyVersion("8.0") }
+func (m *FakeValkeyNode) GetObjectKind() schema.ObjectKind { return nil }
+func (m *FakeValkeyNode) Definition() *corev1.Pod          { return nil }
+func (m *FakeValkeyNode) ID() string                       { return m.GetName() }
+func (m *FakeValkeyNode) Index() int                       { return 0 }
+func (m *FakeValkeyNode) IsConnected() bool                { return true }
+func (m *FakeValkeyNode) IsTerminating() bool              { return false }
+func (m *FakeValkeyNode) IsMasterLinkUp() bool             { return true }
+func (m *FakeValkeyNode) IsReady() bool                    { return true }
+func (m *FakeValkeyNode) IsJoined() bool                   { return true }
+func (m *FakeValkeyNode) MasterID() string                 { return "" }
+func (m *FakeValkeyNode) IsMasterFailed() bool             { return false }
+func (m *FakeValkeyNode) CurrentVersion() version.ValkeyVersion {
+	if m.version != "" {
+		return m.version
+	}
+	return version.ValkeyVersion("8.0")
+}
 func (m *FakeValkeyNode) IsACLApplied() bool                              { return true }
 func (m *FakeValkeyNode) Role() core.NodeRole                             { return m.role }
 func (m *FakeValkeyNode) Slots() *slot.Slots                              { return nil }

@@ -8,8 +8,17 @@ CLUSTER_CONFIG_FILE="/data/nodes.conf"
 OPERATOR_PASSWORD_FILE="/account/password"
 TLS_DIR="/tls"
 
+# This script is the first process of the container, and the kernel drops a signal such a process
+# has no handler for. Without this one a container that is stopped during cluster heal or ACL
+# generation goes on, starts the server, and is killed when the whole grace period has passed.
+# The shell handles a signal when the command in the foreground has ended, but `wait` ends with
+# the signal, so the helper calls run in the background. The server handles the signal itself
+# once it has taken over.
+trap 'exit 143' TERM
+
 echo "# Run: cluster heal"
-/opt/valkey-helper cluster heal || exit 1
+/opt/valkey-helper cluster heal &
+wait $! || exit 1
 
 # Set up listening IP based on preference
 LISTEN="${POD_IP}"
@@ -79,7 +88,8 @@ fi
 ACL_ARGS=""
 if [ -n "${ACL_CONFIGMAP_NAME}" ]; then
     echo "# Run: generate acl"
-    /opt/valkey-helper helper generate acl --name "${ACL_CONFIGMAP_NAME}" --namespace "${NAMESPACE}" > "${ACL_CONFIG_FILE}" || exit 1
+    /opt/valkey-helper helper generate acl --name "${ACL_CONFIGMAP_NAME}" --namespace "${NAMESPACE}" > "${ACL_CONFIG_FILE}" &
+    wait $! || exit 1
     ACL_ARGS="--aclfile ${ACL_CONFIG_FILE}"
 fi
 

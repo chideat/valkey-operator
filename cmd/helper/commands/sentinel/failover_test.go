@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/chideat/valkey-operator/pkg/valkey"
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
@@ -86,4 +88,60 @@ func TestFailoverEndsWithItsTime(t *testing.T) {
 	err := Failover(ctx, cli.NewContext(nil, set, nil), nil, logr.Discard())
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(start), 3*time.Second, "the pause between two tries is five seconds")
+}
+
+func Test_isEscaped(t *testing.T) {
+	escape := map[string]struct{}{
+		"10.0.0.1:6379":     {},
+		"[fd00::1]:6379":    {},
+		"192.168.1.2:30001": {},
+		"30001":             {},
+	}
+	tests := []struct {
+		name string
+		addr string
+		want bool
+	}{
+		{name: "exact IPv4 pod address", addr: "10.0.0.1:6379", want: true},
+		{name: "exact IPv6 pod address", addr: "[fd00::1]:6379", want: true},
+		{name: "exact NodePort address", addr: "192.168.1.2:30001", want: true},
+		{name: "same NodePort on a different node IP after reschedule", addr: "192.168.1.9:30001", want: true},
+		{name: "different pod on port 6379", addr: "10.0.0.2:6379", want: false},
+		{name: "different NodePort", addr: "192.168.1.2:30002", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isEscaped(tt.addr, escape))
+		})
+	}
+}
+
+// When sentinel still reports the current pod's own address as master and failover does not switch
+// it away, doFailover must stop waiting as soon as ctx expires rather than sleeping up to 30s.
+func Test_doFailoverEndsWithItsTime(t *testing.T) {
+	s := miniredis.RunT(t)
+	s.Server().SetPreHook(func(c *server.Peer, cmd string, args ...string) bool {
+		if cmd != "SENTINEL" || len(args) == 0 {
+			return false
+		}
+		switch args[0] {
+		case "MASTER":
+			c.WriteLen(6)
+			for _, v := range []string{"ip", "192.168.1.9", "port", "30001", "flags", "master"} {
+				c.WriteBulk(v)
+			}
+			return true
+		case "FAILOVER":
+			c.WriteOK()
+			return true
+		}
+		return false
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := doFailover(ctx, []string{s.Addr()}, "mymaster", &valkey.AuthInfo{}, map[string]struct{}{"30001": {}}, logr.Discard())
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 3*time.Second, "doFailover must not sleep past ctx deadline")
 }
