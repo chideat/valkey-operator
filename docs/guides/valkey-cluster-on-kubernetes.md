@@ -11,7 +11,7 @@ Valkey Operator runs a Valkey Cluster from one `Valkey` resource with `arch: clu
 
 ## Before you start
 
-- A Kubernetes cluster, version 1.33 or later, with at least as many schedulable nodes as there are pods in one shard. By default the operator puts the pods of a shard on different nodes, so that a node failure takes at most one copy of each slot with it.
+- A Kubernetes cluster, version 1.34 or later, with at least as many schedulable nodes as there are pods in one shard. By default the operator puts the pods of a shard on different nodes, so that a node failure takes at most one copy of each slot with it.
 - Valkey Operator installed; see [Installing the Operator](user-guide.md#installing-the-operator).
 
 ## Create the instance

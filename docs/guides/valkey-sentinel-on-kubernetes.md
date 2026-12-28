@@ -11,7 +11,7 @@ Valkey Operator runs the whole setup from one `Valkey` resource with `arch: fail
 
 ## Before you start
 
-- A Kubernetes cluster, version 1.33 or later, with at least three schedulable nodes. By default the operator puts each data pod on a different node, and each Sentinel pod as well.
+- A Kubernetes cluster, version 1.34 or later, with at least three schedulable nodes. By default the operator puts each data pod on a different node, and each Sentinel pod as well.
 - Valkey Operator installed; see [Installing the Operator](user-guide.md#installing-the-operator).
 
 ## Create the instance
