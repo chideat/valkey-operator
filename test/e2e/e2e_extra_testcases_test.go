@@ -27,7 +27,6 @@ import (
 	"github.com/chideat/valkey-operator/api/core"
 	rdsv1alpha1 "github.com/chideat/valkey-operator/api/rds/v1alpha1"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
-	"github.com/chideat/valkey-operator/internal/util"
 	security "github.com/chideat/valkey-operator/pkg/security/password"
 	"github.com/chideat/valkey-operator/pkg/types/user"
 
@@ -40,6 +39,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 // isVersionSkipped returns true if the given version is in the SKIP_VERSIONS list.
@@ -631,12 +631,12 @@ func init() {
 						By("setting a first password")
 						secret := &corev1.Secret{
 							ObjectMeta: metav1.ObjectMeta{
-								Name:            fmt.Sprintf("%s-sentinel-password", inst.GetName()),
-								Namespace:       inst.GetNamespace(),
-								OwnerReferences: util.BuildOwnerReferences(inst),
+								Name:      fmt.Sprintf("%s-sentinel-password-%d", inst.GetName(), time.Now().Unix()),
+								Namespace: inst.GetNamespace(),
 							},
 							Data: map[string][]byte{"password": []byte(valkeyDefaultSenPassword)},
 						}
+						Expect(controllerutil.SetOwnerReference(inst, secret, k8sClient.Scheme())).To(Succeed())
 						Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 						nameSentinelPassword(ctx, inst, secret.GetName())
 						waitSentinelPassword(ctx, inst)
