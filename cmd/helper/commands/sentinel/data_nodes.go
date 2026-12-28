@@ -40,8 +40,8 @@ const ExitCodeNoPrimary = 3
 const lookupPause = 5 * time.Second
 
 const (
-	// dataDir is where a data node keeps its data set, under the names the server gives the
-	// files. A custom config can set neither the directory nor the names.
+	// dataDir is where a data node keeps its data set, under the default file and directory names
+	// the server uses. The operator forbids dir, dbfilename, and appendfilename in customConfigs.
 	dataDir     = "/data"
 	rdbFileName = "dump.rdb"
 	aofDirName  = "appendonlydir"
@@ -185,6 +185,26 @@ func askDataNode(ctx context.Context, ip string, authInfo *valkey.AuthInfo) (*da
 	return &dataNode{addr: addr, info: info}, nil
 }
 
+// askSiblingNodes queries each IP with ask until all are tried or ctx is done, then runs
+// pickPrimary on the answers collected so far.
+func askSiblingNodes(ctx context.Context, ips []string, ask func(context.Context, string) (*dataNode, error), logger logr.Logger) (addr string, wait bool) {
+	var nodes []dataNode
+	for _, ip := range ips {
+		// A connection attempt has a time of its own and does not end with ctx. When the time is
+		// up no further node is asked, or the lookup would grow with the number of replicas.
+		if ctx.Err() != nil {
+			break
+		}
+		if node, err := ask(ctx, ip); err != nil {
+			logger.Error(err, "ask data node failed", "node", ip)
+		} else {
+			logger.Info("data node answered", "node", ip, "role", node.info.Role, "keys", node.info.Dbsize)
+			nodes = append(nodes, *node)
+		}
+	}
+	return pickPrimary(nodes)
+}
+
 // AskDataNodes asks the other data nodes of the instance that are running, for a node that the
 // sentinel nodes named no primary, and returns what pickPrimary makes of their answers. A node
 // that does not answer says nothing: when none does, or the pods cannot be listed, the node
@@ -201,14 +221,7 @@ func AskDataNodes(ctx context.Context, c *cli.Context, client kubernetes.Interfa
 		return "", false
 	}
 
-	var nodes []dataNode
-	for _, ip := range ips {
-		if node, err := askDataNode(ctx, ip, authInfo); err != nil {
-			logger.Error(err, "ask data node failed", "node", ip)
-		} else {
-			logger.Info("data node answered", "node", ip, "role", node.info.Role, "keys", node.info.Dbsize)
-			nodes = append(nodes, *node)
-		}
-	}
-	return pickPrimary(nodes)
+	return askSiblingNodes(ctx, ips, func(ctx context.Context, ip string) (*dataNode, error) {
+		return askDataNode(ctx, ip, authInfo)
+	}, logger)
 }
