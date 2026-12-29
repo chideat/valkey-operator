@@ -14,29 +14,31 @@
 
 ## Getting Started
 
-Valkey Operator is a Kubernetes operator that automates the deployment and management of Valkey instances. It supports multiple architectures:
+Valkey Operator is a Kubernetes operator that automates the deployment and lifecycle management of Valkey instances. Use the unified `Valkey` custom resource (`rds.valkey.buf.red/v1alpha1`) for all data-plane architectures, and `Sentinel` (`valkey.buf.red/v1alpha1`) when you want standalone Sentinel nodes:
 
-- **Cluster Mode** - High-performance distributed Valkey clusters with automatic sharding
-- **Failover Mode** - High-availability using Sentinel
-- **Replica Mode** - Standalone or primary-replica architecture
-- **Sentinel Mode** - Standalone sentinel instances for monitoring external deployments
+- **Cluster Mode (`arch: cluster`)** - Sharded Valkey Cluster across 16384 hash slots with automatic rebalancing
+- **Failover Mode (`arch: failover`)** - High-availability primary with replicas monitored by Valkey Sentinel
+- **Replica Mode (`arch: replica`)** - Standalone primary or primary-replica architecture without Sentinel
+- **Standalone Sentinel (`kind: Sentinel`)** - Independent Sentinel instances for monitoring external or shared Valkey deployments
+
+> **Note:** When admission webhooks are enabled (the default), creating `Cluster` or `Failover` resources (`valkey.buf.red/v1alpha1`) directly is rejected; create `Valkey` (`rds.valkey.buf.red/v1alpha1`) resources instead and let the operator manage the underlying `Cluster` and `Failover` objects.
 
 ## Installing the Operator
 
 ### Prerequisites
 
-- Kubernetes 1.34+
-- kubectl configured to access your cluster
-- Cluster administrator permissions
-- cert-manager installed (for webhook TLS certificates)
+- Kubernetes 1.34–1.37 (see [Supported Valkey Versions](operator-overview.md#supported-valkey-versions))
+- `kubectl` configured to access your cluster
+- Cluster administrator permissions (the operator watches Valkey resources cluster-wide)
+- [cert-manager](https://cert-manager.io/docs/installation/) installed (required for webhook TLS certificates by default, and required whenever an instance enables `spec.access.enableTLS`)
 
 ### Installation Methods
 
 #### Method 1: Using Helm (Recommended)
 
-[Helm](https://helm.sh/) is the recommended way to install Valkey Operator. It provides easy configuration, upgrades, and rollbacks.
+[Helm](https://helm.sh/) is the recommended way to install Valkey Operator. It provides straightforward configuration, versioned upgrades, and rollbacks.
 
-The chart is published to `oci://ghcr.io/chideat/charts/valkey-operator`. Its versions are the operator's release tags without the `v`: chart `2.1.0` runs operator `v2.1.0`. Without `--version`, Helm installs the latest release.
+The chart is published to `oci://ghcr.io/chideat/charts/valkey-operator`. Its versions are the operator's release tags without the `v`: chart `2.1.2` runs operator `v2.1.2`. Without `--version`, Helm installs the latest release.
 
 ```bash
 # Install with cert-manager managing webhook TLS certificates (default)
@@ -45,31 +47,38 @@ helm install valkey-operator oci://ghcr.io/chideat/charts/valkey-operator \
   --namespace valkey-system --create-namespace
 ```
 
-From a checkout of the repository, `charts/valkey-operator` installs the chart of that checkout instead.
+From a checkout of the repository, `helm install valkey-operator ./charts/valkey-operator --namespace valkey-system --create-namespace` installs the chart of that checkout instead (on `main`, this tracks `:latest` and includes unreleased features such as Valkey `9.2` and auto-generated `default` / embedded Sentinel passwords).
 
-> **Prerequisites:** [cert-manager](https://cert-manager.io/docs/installation/) must be installed. cert-manager integration is enabled by default (`certManager.enabled=true`).
+> **Prerequisites:** [cert-manager](https://cert-manager.io/docs/installation/) must be installed. cert-manager integration is enabled by default (`certManager.enabled=true`), and a preflight check aborts `helm install` if the `certificates.cert-manager.io` CRD is missing.
 
-If you don't have cert-manager, you can disable webhooks:
+For offline manifest rendering (such as `helm template` in CI or GitOps without a live cluster), disable the preflight check:
 
 ```bash
-helm install valkey-operator oci://ghcr.io/chideat/charts/valkey-operator \
-  --namespace valkey-system --create-namespace \
-  --set webhook.enabled=false
+helm template valkey-operator oci://ghcr.io/chideat/charts/valkey-operator \
+  --namespace valkey-system \
+  --set certManager.preflightCheck.enabled=false
 ```
+
+To keep admission webhooks enabled without cert-manager, supply your own base64-encoded CA bundle via `--set certManager.enabled=false --set webhook.caBundle=<base64-ca>` and create the TLS Secret `<fullname>-webhook-server-cert` (for example `valkey-operator-webhook-server-cert`) in the operator namespace before the pod starts.
+
+> **Note:** Setting `--set webhook.enabled=false` omits the webhook Kubernetes manifests and cert-manager resources, but the Helm chart does not set `ENABLE_WEBHOOKS=false` on the manager container (so the manager binary still expects webhook TLS certificates unless `ENABLE_WEBHOOKS=false` is configured in the Deployment). Running without admission webhooks also disables defaulting (automatic IP family detection, exporter/sentinel defaults, and automatic Sentinel password generation on `main` / releases after `v2.1.x`) and admission validation.
 
 ##### Customizing the Helm installation
 
-All configuration options are documented in the chart's values, which `helm show values oci://ghcr.io/chideat/charts/valkey-operator` prints; in the repository they are `charts/valkey-operator/values.yaml`. Common overrides:
+All configuration options are documented in the chart's values, which `helm show values oci://ghcr.io/chideat/charts/valkey-operator` prints; in the repository they are in `charts/valkey-operator/values.yaml`. Common overrides:
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
+| `image.registry` | Operator image registry | `ghcr.io` |
 | `image.repository` | Operator image repository | `chideat/valkey-operator` |
 | `image.tag` | Operator image tag | Chart `appVersion` |
 | `replicaCount` | Number of operator replicas | `1` |
+| `leaderElect.enabled` | Enable leader election for HA | `true` |
 | `certManager.enabled` | Enable cert-manager for webhook TLS | `true` |
-| `webhook.enabled` | Enable admission webhooks | `true` |
-| `metrics.enabled` | Enable metrics endpoint | `true` |
-| `serviceMonitor.enabled` | Enable Prometheus ServiceMonitor | `false` |
+| `certManager.preflightCheck.enabled` | Verify cert-manager CRDs before installing | `true` |
+| `webhook.enabled` | Enable admission webhook resources | `true` |
+| `metrics.enabled` | Enable operator HTTPS metrics endpoint (`:8443`) | `true` |
+| `serviceMonitor.enabled` | Enable Prometheus `ServiceMonitor` for the operator | `false` |
 
 ##### Upgrading
 
@@ -77,6 +86,9 @@ All configuration options are documented in the chart's values, which `helm show
 helm upgrade valkey-operator oci://ghcr.io/chideat/charts/valkey-operator \
   --namespace valkey-system
 ```
+
+> **Note:** Helm installs CRDs from `crds/` on first install and does not upgrade them on `helm upgrade`. When upgrading to a release that adds CRD fields or new Valkey versions, apply the updated CRDs from the matching release tag before running `helm upgrade`:
+> `kubectl apply -k "https://github.com/chideat/valkey-operator/config/crd?ref=v2.1.2"`
 
 ##### Uninstalling
 
@@ -90,17 +102,14 @@ kubectl delete crd clusters.valkey.buf.red failovers.valkey.buf.red \
 
 #### Method 2: Using Kustomize
 
+`config/default` deploys the CRDs, RBAC, admission webhooks, cert-manager `Issuer`/`Certificate`, metrics service, and the `valkey-operator` Deployment into the `valkey-system` namespace (requires cert-manager):
+
 ```bash
 # Install CRDs and operator
 kubectl apply -k https://github.com/chideat/valkey-operator/config/default
 ```
 
-#### Method 3: Using Manifests
-
-```bash
-# Download and apply manifests
-curl -L https://github.com/chideat/valkey-operator/releases/latest/download/manifests.yaml | kubectl apply -f -
-```
+> **Note:** `config/default` on `main` tracks the `:latest` operator image; for pinned stable releases, prefer the Helm chart or override the image in your own Kustomize overlay.
 
 ### Verify Installation
 
@@ -116,6 +125,8 @@ kubectl get crd | grep valkey
 
 ### Deploy a Simple Valkey Cluster
 
+`replicasOfShard` counts the total pods in each shard, primary included (`2` = 1 primary + 1 replica). Setting `requests` equal to `limits` gives Guaranteed QoS and avoids the admission warning emitted when requests and limits differ:
+
 ```yaml
 apiVersion: rds.valkey.buf.red/v1alpha1
 kind: Valkey
@@ -124,17 +135,17 @@ metadata:
   namespace: default
 spec:
   arch: cluster
-  version: "8.0"
+  version: "9.1"
   replicas:
     shards: 3
-    replicasOfShard: 1
+    replicasOfShard: 2
   resources:
     requests:
       memory: 1Gi
       cpu: 500m
     limits:
-      memory: 2Gi
-      cpu: 1000m
+      memory: 1Gi
+      cpu: 500m
 ```
 
 ```bash
@@ -152,7 +163,7 @@ metadata:
   namespace: default
 spec:
   arch: failover
-  version: "8.0"
+  version: "9.1"
   replicas:
     replicasOfShard: 3
   sentinel:
@@ -162,6 +173,9 @@ spec:
     requests:
       memory: 512Mi
       cpu: 250m
+    limits:
+      memory: 512Mi
+      cpu: 250m
 ```
 
 ```bash
@@ -169,7 +183,31 @@ kubectl apply -f valkey-failover.yaml
 kubectl get valkey my-valkey-failover -w
 ```
 
-Clients connect with the password the operator generates for the `default` user, and for a failover instance also with the one for the sentinel nodes; see [Passwords](#passwords).
+### Deploy a Replica or Standalone Instance
+
+Use `arch: replica` for a standalone node (`replicasOfShard: 1`) or primary-replica replication (`replicasOfShard: 2`–`5`) without Sentinel. The operator tracks the current primary in ConfigMap `rf-ha-repl-<name>` and updates the `rfr-<name>-readwrite` and `rfr-<name>-readonly` Services:
+
+```yaml
+apiVersion: rds.valkey.buf.red/v1alpha1
+kind: Valkey
+metadata:
+  name: my-valkey-replica
+  namespace: default
+spec:
+  arch: replica
+  version: "9.1"
+  replicas:
+    replicasOfShard: 2
+  resources:
+    requests:
+      memory: 512Mi
+      cpu: 250m
+    limits:
+      memory: 512Mi
+      cpu: 250m
+```
+
+On `main` and releases after `v2.1.x`, clients connect with the password the operator generates for the `default` user, and for a failover instance also with the one for the embedded sentinel nodes (on `v2.1.x`, instances start without a `default` or Sentinel password unless configured via a `User` CR or `spec.sentinel.access.defaultPasswordSecret`); see [Passwords](#passwords).
 
 ## Architecture Overview
 
@@ -179,8 +217,8 @@ Clients connect with the password the operator generates for the `default` user,
 ┌───────────────────────────────────────────────────────────┐
 │                      Valkey Cluster                       │
 ├──────────────────┬──────────────────┬───────────────────┤
-│     Shard 1      │      Shard 2     │      Shard 3      │
-│   Master + 1R    │    Master + 1R   │    Master + 1R    │
+│     Shard 0      │      Shard 1     │      Shard 2      │
+│   Primary + 1R   │    Primary + 1R  │    Primary + 1R   │
 │ Slots 0-5460     │ Slots 5461-10922 │ Slots 10923-16383 │
 └──────────────────┴──────────────────┴───────────────────┘
 ```
@@ -195,9 +233,11 @@ Clients connect with the password the operator generates for the `default` user,
                   │ Monitors
 ┌─────────────────▼───────────────────────┐
 │              Valkey Failover            │
-│         Master + 2 Replicas             │
+│         Primary + 2 Replicas            │
 └─────────────────────────────────────────┘
 ```
+
+By default, `arch: failover` runs an embedded `Sentinel` StatefulSet (`rfs-<name>`). To monitor a failover instance with pre-existing or standalone Sentinel nodes instead, set `spec.sentinel.sentinelReference` (listing at least 3 Sentinel nodes and optional auth secrets; note that the admission webhook still requires `spec.sentinel.replicas` to be an odd number `>= 3`).
 
 ## Configuration Examples
 
@@ -211,7 +251,7 @@ metadata:
   namespace: valkey-production
 spec:
   arch: cluster
-  version: "8.0"
+  version: "9.1"
   replicas:
     shards: 6
     replicasOfShard: 2
@@ -220,12 +260,11 @@ spec:
       memory: 4Gi
       cpu: 2000m
     limits:
-      memory: 8Gi
-      cpu: 4000m
+      memory: 4Gi
+      cpu: 2000m
   storage:
     storageClassName: fast-ssd
     capacity: 50Gi
-    retainAfterDeleted: true
   access:
     serviceType: LoadBalancer
   customConfigs:
@@ -240,11 +279,27 @@ spec:
       effect: NoSchedule
 ```
 
+If `spec.storage` is omitted, pods store data on `emptyDir` volumes. When `spec.storage.storageClassName` is set and `spec.storage.capacity` is omitted, the operator defaults capacity to `2x spec.resources.limits.memory`. PVCs created by the StatefulSet always use `ReadWriteOnce` and are retained by default when the `Valkey` resource is deleted; to have the operator delete the instance's PVCs automatically upon deletion, add the `delete-pvc` finalizer to the `Valkey` resource (note: setting `storage.retainAfterDeleted: true` attaches `ownerReferences` to the PVC templates, which causes Kubernetes garbage collection to delete those PVCs when the underlying resource is removed).
+
 `customConfigs` takes directives of the Valkey config file. The webhook refuses a name that the instance's Valkey version does not know, because the nodes would refuse to start with it, and it refuses `user` and `role`: accounts are `User` resources (see [Passwords](#passwords)). It checks the names in `sentinel.customConfigs` the same way, but allows `user` and `role` there, because the sentinel nodes load no ACL file. Names with a dot belong to modules and are not checked. On an update, only the keys that are added or changed are checked, unless `version` changes too.
+
+Operator-managed directives (such as `requirepass`, `aclfile`, `primaryauth`/`masterauth`, `bind`, `port`, `tls-port`, `dir`, `cluster-enabled`, `protected-mode`, `syslog-enabled`, and `rename-command`) are ignored if supplied in `customConfigs`. When `maxmemory` is omitted and `resources.limits.memory` is set, the operator automatically sets `maxmemory` to 80% of the memory limit for `maxmemory-policy: noeviction` and 70% otherwise, and sets `repl-backlog-size` to 1% of the memory limit (clamped between 1 MiB and 256 MiB).
 
 The operator applies a key that is added or changed to the running nodes with `CONFIG SET`, and restarts the pods instead when Valkey reads the config only at startup. A removed key gets its default value on the running nodes. The pods restart instead when Valkey reads the config only at startup, when the operator's start scripts set it (`tls-cluster`, `tls-replication`, `cluster-announce-*`, `replica-priority`), when its default depends on the host (`maxclients`), or when a node refuses the default. Removing a name the version accepts only as deprecated, such as `dynamic-hz` on 9.2, changes nothing.
 
+### External Access and Dual-Stack Networking
+
+Set `spec.access.serviceType` to `ClusterIP` (default), `NodePort`, or `LoadBalancer`:
+
+- **NodePort with fixed ports**: Set `spec.access.ports` to a comma-separated list of ports or ranges (for example `"30000-30005"` or `"30000,30001,30002"`). The count must equal the total number of data pods (`shards * replicasOfShard` for cluster; `replicasOfShard` for failover/replica). For `arch: failover`, specify non-overlapping Sentinel ports in `spec.sentinel.access.ports` if needed. The admission webhook validates that requested NodePorts do not conflict with existing Services in any namespace.
+- **LoadBalancer**: The operator creates per-pod LoadBalancer Services (and `readwrite`/`readonly` Services on failover/replica) so each node announces its external LoadBalancer address. The wait timeout defaults to `2m` (`LOADBALANCER_WAIT_TIMEOUT`).
+- **IPv4 / IPv6**: Set `spec.access.ipFamilyPrefer` to `IPv4` or `IPv6`. When left empty on creation, the admission webhook pins it to the cluster's primary IP family derived from the operator's `POD_IPS`, keeping Services, Valkey bind addresses, and `local.inject` consistent.
+
 ### Secure Valkey Cluster with TLS and ACL
+
+Enabling TLS (`spec.access.enableTLS: true`) requires cert-manager and an existing `ClusterIssuer` (default) or namespace-scoped `Issuer` (`certIssuerType: Issuer`). The operator requests a cert-manager `Certificate` named `<name>-cert` backed by Secret `<name>-tls` and runs Valkey in TLS-only mode (`--port 0 --tls-port 6379 --tls-replication yes`, plus `--tls-cluster yes` on clusters). On `arch: failover` with embedded Sentinel, the webhook automatically propagates TLS settings to the Sentinel nodes as well.
+
+1. Create the `Valkey` instance:
 
 ```yaml
 apiVersion: rds.valkey.buf.red/v1alpha1
@@ -254,16 +309,34 @@ metadata:
   namespace: valkey-secure
 spec:
   arch: cluster
-  version: "8.0"
+  version: "9.1"
   replicas:
     shards: 3
-    replicasOfShard: 1
+    replicasOfShard: 2
+  resources:
+    requests:
+      memory: 1Gi
+      cpu: 500m
+    limits:
+      memory: 1Gi
+      cpu: 500m
   access:
     serviceType: ClusterIP
     enableTLS: true
     certIssuer: my-cluster-issuer
     certIssuerType: ClusterIssuer
----
+```
+
+2. Once the `Valkey` resource has been created (so the underlying `Cluster` resource exists), create a password Secret that satisfies the password policy (8–32 characters containing at least one letter, one digit, and one character from `~!@#$%^&*()-_=+?`, or use `password-sha256`; see [Passwords](#passwords)):
+
+```bash
+kubectl -n valkey-secure create secret generic app-user-password \
+  --from-literal=password='AppPass123!Secure'
+```
+
+3. Create the `User` resource:
+
+```yaml
 apiVersion: valkey.buf.red/v1alpha1
 kind: User
 metadata:
@@ -283,7 +356,9 @@ spec:
 
 ### Prometheus Integration
 
-The operator includes built-in Prometheus exporter support:
+The operator runs a built-in Prometheus exporter sidecar (`oliver006/redis_exporter`, listening on port `9121` at `/metrics`) on Valkey data pods **by default** (`spec.exporter.disable: false`). If `spec.exporter.resources` is not set, the admission webhook defaults it to requests `50m` CPU / `128Mi` memory and limits `100m` CPU / `384Mi` memory. To disable the sidecar, set `spec.exporter.disable: true`.
+
+Because the default exporter is `oliver006/redis_exporter`, exported metrics use `redis_*` metric names (such as `redis_up`, `redis_memory_used_bytes`, and `redis_memory_max_bytes`). Note that Sentinel pods do not run an exporter sidecar.
 
 ```yaml
 spec:
@@ -291,10 +366,10 @@ spec:
     disable: false
     resources:
       requests:
-        memory: 64Mi
+        memory: 128Mi
         cpu: 50m
       limits:
-        memory: 128Mi
+        memory: 384Mi
         cpu: 100m
 ```
 
@@ -304,22 +379,33 @@ The exporter runs with the flags the operator needs. To pass more, such as `--in
 
 ### ServiceMonitor for Prometheus Operator
 
+The metrics port is named `metrics` (`9121`) on the Cluster instance Service (`<name>`, labeled `valkeyarch=cluster`) and on the Failover/Replica headless exporter Service (`rfr-<name>`, labeled `valkeyarch=failover`). Match those labels and port name in your `ServiceMonitor`:
+
 ```yaml
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: valkey-cluster
-  namespace: valkey-system
+  name: valkey-instances
+  namespace: monitoring
 spec:
+  namespaceSelector:
+    any: true
   selector:
     matchLabels:
-      app: valkey-cluster
-      role: exporter
+      app.kubernetes.io/managed-by: valkey-operator
+    matchExpressions:
+      - key: valkeyarch
+        operator: In
+        values:
+          - cluster
+          - failover
   endpoints:
-    - port: exporter
+    - port: metrics
       interval: 30s
       path: /metrics
 ```
+
+To scrape only a single instance, add `app.kubernetes.io/name: my-valkey-cluster` under `selector.matchLabels` and restrict `namespaceSelector` to that instance's namespace.
 
 ## Customizing Generated Resources
 
@@ -468,11 +554,11 @@ The operator checks again when it applies the patches, because some reach it unc
 
 ### Passwords
 
-The operator generates a password for the `default` user of every instance it creates and, on the failover architecture, for its sentinel nodes. Instances created by an earlier version of the operator keep what they had: the operator does not add a password to a running instance on its own, because every client that connects without one would be locked out.
+On `main` and releases after `v2.1.x`, the operator generates a password for the `default` user of every instance it creates and, on the failover architecture, for its embedded sentinel nodes. On `v2.1.x` (and for instances created by an earlier version of the operator), no `default` or Sentinel password is generated automatically — instances connect without a password unless configured via a `User` CR or `spec.sentinel.access.defaultPasswordSecret`, and upgrading the operator never adds a password to a running instance on its own, because every client that connects without one would be locked out.
 
 #### The default user
 
-A client that connects without a username is the `default` user. For every new instance the operator generates a password for it and creates a `User` resource that holds it:
+A client that connects without a username is the `default` user. On `main` and releases after `v2.1.x`, for every new instance the operator generates a password for it and creates a `User` resource that holds it:
 
 | Architecture | User | Secret with the password |
 |---|---|---|
@@ -490,9 +576,9 @@ The operator applies the `User` once the instance is ready, so the `default` use
 kubectl get users.valkey.buf.red failover-acl-my-valkey-failover-default -o jsonpath='{.status.phase}'
 ```
 
-The password is managed in that `User` and nowhere else. To change it, write a new `password` into the Secret, or replace it with a `password-sha256` as described in [Storing only a hash of the password](#storing-only-a-hash-of-the-password): the operator applies it to every node. A password is 8 to 32 characters long, made only of letters, digits and the characters `~!@#$%^&*()-_=+?`, with at least one of each. The ACL rules, `+@all -acl ~* &*` by default, are the `User`'s `aclRules`. The `default` user cannot be deleted while the instance exists.
+The password is managed in that `User` and nowhere else. To change it, write a new `password` into the Secret, or replace it with a `password-sha256` as described in [Storing only a hash of the password](#storing-only-a-hash-of-the-password): the operator applies it to every node. A password is 8 to 32 characters long, made only of letters, digits and the characters `~!@#$%^&*()-_=+?`, with at least one of each. The ACL rules, `+@all -acl ~* &*` by default, are the `User`'s `aclRules`. Deleting the `default` `User` resource does not remove the `default` account from Valkey, so manage its password by updating its Secret rather than deleting the `User`.
 
-To require a password on an instance created by an earlier version, create the `User` yourself, under the name in the table, once its clients have the password:
+To require a password on an instance created by an earlier version, create the password Secret first and then create the `User` yourself, under the name in the table, once its clients have the password:
 
 ```yaml
 apiVersion: valkey.buf.red/v1alpha1
@@ -540,7 +626,7 @@ Use `printf '%s'`, not `echo`: a trailing newline would become part of the hashe
 
 #### The sentinel nodes
 
-When a failover instance is created with `spec.sentinel.access.defaultPasswordSecret` left empty, it is set to `sentinel-acl-<name>-default-secret`, and the operator generates that Secret before it starts the sentinel nodes. A client that asks the sentinel nodes for the primary needs this password, as well as the default user's for the primary itself. To use a password of your own, name your Secret in `defaultPasswordSecret` when you create the instance. No password is generated when `spec.sentinel.sentinelReference` points to sentinel nodes the operator does not run, or when the admission webhooks are disabled.
+On `main` and releases after `v2.1.x`, when a failover instance is created with `spec.sentinel.access.defaultPasswordSecret` left empty, it is set to `sentinel-acl-<name>-default-secret`, and the operator generates that Secret before it starts the sentinel nodes. On `v2.1.x`, leaving `defaultPasswordSecret` empty starts embedded Sentinel without a password unless you supply your own Secret. A client that asks the sentinel nodes for the primary needs this password, as well as the default user's for the primary itself. To use a password of your own, name your Secret in `defaultPasswordSecret` when you create the instance. No password is generated when `spec.sentinel.sentinelReference` points to sentinel nodes the operator does not run, or when the admission webhooks are disabled.
 
 To change the password of a running instance, name another Secret in `defaultPasswordSecret`. An instance without a password gets its first one the same way, and clearing the field takes the password away. Releases up to v2.1.1 do not apply a first password to a running instance.
 
@@ -566,23 +652,25 @@ spec:
   aclRules: "+@all -@dangerous +flushdb ~app:* &* db=2,3"
 ```
 
-The operator refuses database rules for an instance older than 9.1: the admission webhook rejects the `User`, and the operator does not apply it to an instance whose image or running nodes are older, or whose version it cannot tell. See [Database Rules](../api/v1alpha1-user.md#database-rules).
+The operator refuses database rules for an instance older than 9.1: the admission webhook rejects the `User`, and the operator does not apply it to an instance whose image or running nodes are older, or whose version it cannot tell. See [Database Rules](../api/v1alpha1-user.md#database-rules). On Valkey 9.2 or later, `aclRules` also supports the `pathhash` category (`+@pathhash`, `-@pathhash`); see [The Path Hash Category](../api/v1alpha1-user.md#the-path-hash-category).
 
 ### Network Policies
+
+Valkey Operator does not create `NetworkPolicy` objects for instances automatically, but you can apply your own using the operator's standard pod labels (`app.kubernetes.io/managed-by: valkey-operator` and `app.kubernetes.io/name: <instance-name>`). Be sure to allow inter-pod traffic (ports `6379` and `16379` for Cluster, `6379` and `26379` for Failover + Sentinel), metrics scraping on port `9121`, operator access from `valkey-system`, and egress for DNS and the Kubernetes API (used by the `init` and `agent` helper containers):
 
 ```yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: valkey-cluster-netpol
-  namespace: valkey-system
+  name: my-valkey-cluster-netpol
+  namespace: default
 spec:
   podSelector:
     matchLabels:
-      app: valkey-cluster
+      app.kubernetes.io/managed-by: valkey-operator
+      app.kubernetes.io/name: my-valkey-cluster
   policyTypes:
     - Ingress
-    - Egress
   ingress:
     - from:
         - namespaceSelector:
@@ -591,22 +679,43 @@ spec:
       ports:
         - protocol: TCP
           port: 6379
-  egress:
-    - to: []
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: valkey-operator
+              app.kubernetes.io/name: my-valkey-cluster
       ports:
         - protocol: TCP
           port: 6379
+        - protocol: TCP
+          port: 16379
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: valkey-system
+      ports:
+        - protocol: TCP
+          port: 6379
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: monitoring
+      ports:
+        - protocol: TCP
+          port: 9121
 ```
 
 ### Pod Security Context
+
+By default, the operator already configures every pod and container to satisfy the Kubernetes Pod Security Standards `restricted` profile (`runAsUser: 999`, `runAsGroup: 1000`, `fsGroup: 1000`, `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `seccompProfile.type: RuntimeDefault`). Set `spec.securityContext` when you need to override the pod's UID, GID, `fsGroup`, or `seLinuxOptions`:
 
 ```yaml
 spec:
   securityContext:
     runAsNonRoot: true
     runAsUser: 999
-    runAsGroup: 999
-    fsGroup: 999
+    runAsGroup: 1000
+    fsGroup: 1000
     seccompProfile:
       type: RuntimeDefault
 ```
@@ -615,24 +724,25 @@ spec:
 
 ### Common Issues
 
-#### Cluster Not Ready
+#### Instance Not Ready
 
 ```bash
-# Check cluster status
-kubectl describe cluster my-cluster
+# Check Valkey status and underlying Cluster/Failover events
+kubectl describe valkey my-valkey-cluster
+kubectl describe cluster my-valkey-cluster   # or: kubectl describe failover my-valkey-failover
 
-# Check pod logs
-kubectl logs -l app=valkey-cluster -c valkey
+# Check Valkey pod logs
+kubectl logs -l app.kubernetes.io/name=my-valkey-cluster -c valkey
 
 # Check operator logs
-kubectl logs -n valkey-system deployment/valkey-operator-controller-manager
+kubectl logs -n valkey-system deployment/valkey-operator
 ```
 
 #### Storage Issues
 
 ```bash
 # Check PVC status
-kubectl get pvc -l app=valkey-cluster
+kubectl get pvc -l app.kubernetes.io/name=my-valkey-cluster
 
 # Check storage class
 kubectl get storageclass
@@ -644,31 +754,46 @@ kubectl describe nodes
 #### Network Connectivity
 
 ```bash
-# Test connectivity between pods
-kubectl exec -it <pod-name> -- valkey-cli cluster nodes
+# Retrieve the default user password (auto-generated on main / releases after v2.1.x;
+# on v2.1.x this Secret does not exist unless configured via a User CR)
+PASSWORD=$(kubectl get secret cluster-acl-my-valkey-cluster-default-secret \
+  -o jsonpath='{.data.password}' --ignore-not-found | base64 -d)
 
-# Check service endpoints
-kubectl get endpoints -l app=valkey-cluster
+# Test cluster topology from a pod (for failover/replica pods use rfr-<name>-0;
+# omit -a "$PASSWORD" --no-auth-warning if PASSWORD is empty)
+kubectl exec -it drc-my-valkey-cluster-0-0 -c valkey -- \
+  valkey-cli -a "$PASSWORD" --no-auth-warning cluster nodes
+# If TLS is enabled, add: --tls --cert /tls/tls.crt --key /tls/tls.key --cacert /tls/ca.crt
 
-# Test external access
-kubectl port-forward service/my-cluster 6379:6379
+# Check Service endpoints
+kubectl get endpoints -l app.kubernetes.io/name=my-valkey-cluster
+
+# Port-forward locally (cluster: service/<name>; failover/replica: service/rfr-<name>-readwrite)
+kubectl port-forward service/my-valkey-cluster 6379:6379
 ```
 
 ### Debug Mode
 
-Enable debug logging in the operator:
+Enable debug logging by adding `--zap-log-level=debug` to the `manager` container args on `deployment/valkey-operator` in `valkey-system`:
 
 ```yaml
 spec:
-  containers:
-    - name: manager
-      args:
-        - --zap-log-level=debug
+  template:
+    spec:
+      containers:
+        - name: manager
+          args:
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+            - --metrics-bind-address=:8443
+            - --zap-log-level=debug
 ```
 
 ### Performance Tuning
 
 #### Memory Settings
+
+If `maxmemory` is omitted and `spec.resources.limits.memory` is set, the operator computes `maxmemory` automatically (80% for `noeviction`, 70% for all other eviction policies). Specify `maxmemory` in `customConfigs` only to override that default:
 
 ```yaml
 customConfigs:
@@ -678,6 +803,8 @@ customConfigs:
 ```
 
 #### Network Settings
+
+Note that `tcp-backlog` is a startup-only setting and triggers a rolling pod restart when changed:
 
 ```yaml
 customConfigs:

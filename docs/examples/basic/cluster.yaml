@@ -4,31 +4,33 @@ metadata:
   name: valkey-cluster
   namespace: default
 spec:
-  # Valkey version, supports 7.2, 8.0, 8.1, 8.2, 9.0
-  version: "8.0"
-  
-  # Valkey architecture, supports cluster, failover, replica
+  # Supported Valkey versions: 7.2, 8.0, 8.1, 9.0, 9.1, 9.2
+  version: "9.1"
+
+  # Supported architectures: cluster, failover, replica
   arch: cluster
 
-  # Cluster configuration
+  # 3 shards with 2 pods per shard (primary included: 1 primary + 1 replica per shard, 6 pods total).
+  # Requires at least 2 schedulable nodes under the default AntiAffinityInShard policy.
+  # For single-node local testing, set replicasOfShard: 1 or affinityPolicy: SoftAntiAffinity.
   replicas:
     shards: 3
-    replicasOfShard: 1
-  
-  # Resource allocation
+    replicasOfShard: 2
+
+  # Guaranteed QoS (equal requests and limits) avoids admission warnings and OOM eviction
   resources:
     requests:
       memory: "512Mi"
       cpu: "250m"
     limits:
-      memory: "1Gi" 
-      cpu: "500m"
-  
-  # Network access
+      memory: "512Mi"
+      cpu: "250m"
+
+  # Network access (ClusterIP, NodePort, or LoadBalancer)
   access:
     serviceType: ClusterIP
-  
-  # Basic Valkey configuration
+
+  # Valkey configuration directives
   customConfigs:
     maxmemory-policy: "allkeys-lru"
     tcp-keepalive: "300"
