@@ -24,9 +24,13 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/alicebob/miniredis/v2/server"
+	"github.com/chideat/valkey-operator/api/core"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
+	"github.com/chideat/valkey-operator/internal/testutil"
 	"github.com/chideat/valkey-operator/pkg/kubernetes/clientset/mocks"
+	"github.com/chideat/valkey-operator/pkg/types"
 	vkcli "github.com/chideat/valkey-operator/pkg/valkey"
+	"github.com/chideat/valkey-operator/pkg/version"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -149,6 +153,87 @@ func TestMultipleMaster(t *testing.T) {
 			got, err := mon.MultipleMaster(context.Background())
 			assert.ErrorIs(t, err, tt.wantErr)
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// When sentinel nodes split without a majority, masterPicking previously checked `versions > 0`,
+// which was always true after the first node and made the most-data selection unreachable.
+func TestMasterPicking(t *testing.T) {
+	const firstIP, secondIP = "10.0.0.1", "10.0.0.2"
+	mnode := func(ip string) *vkcli.SentinelMonitorNode {
+		return &vkcli.SentinelMonitorNode{IP: ip, Port: "6379", Flags: "master"}
+	}
+	vnode := func(name, ip string, ver version.ValkeyVersion, dbsize, uptime int64) *testutil.FakeValkeyNode {
+		return testutil.NewFakeValkeyNode(name, ip, 6379, core.NodeRoleMaster).
+			WithVersion(ver).
+			WithInfo(vkcli.NodeInfo{Dbsize: dbsize, UptimeInSeconds: uptime}).
+			WithConfig(map[string]string{"replica-priority": "100"})
+	}
+
+	tests := []struct {
+		name   string
+		nodes  []types.ValkeyNode
+		mnodes []*vkcli.SentinelMonitorNode
+		wantIP string
+	}{
+		{
+			name: "same version prefers the primary with data over an empty primary listed first",
+			nodes: []types.ValkeyNode{
+				vnode("empty", firstIP, "9.2", 0, 200),
+				vnode("full", secondIP, "9.2", 1000, 50),
+			},
+			mnodes: []*vkcli.SentinelMonitorNode{mnode(firstIP), mnode(secondIP)},
+			wantIP: secondIP,
+		},
+		{
+			name: "same version and equal data prefers the longer-running primary",
+			nodes: []types.ValkeyNode{
+				vnode("newer", firstIP, "9.2", 1000, 30),
+				vnode("older", secondIP, "9.2", 1000, 300),
+			},
+			mnodes: []*vkcli.SentinelMonitorNode{mnode(firstIP), mnode(secondIP)},
+			wantIP: secondIP,
+		},
+		{
+			name: "same version and both empty still picks the longer-running primary",
+			nodes: []types.ValkeyNode{
+				vnode("newer", firstIP, "9.2", 0, 30),
+				vnode("older", secondIP, "9.2", 0, 300),
+			},
+			mnodes: []*vkcli.SentinelMonitorNode{mnode(firstIP), mnode(secondIP)},
+			wantIP: secondIP,
+		},
+		{
+			name: "different versions prefers the newer version during an upgrade",
+			nodes: []types.ValkeyNode{
+				vnode("old", firstIP, "8.1", 1000, 300),
+				vnode("new", secondIP, "9.2", 1000, 30),
+			},
+			mnodes: []*vkcli.SentinelMonitorNode{mnode(firstIP), mnode(secondIP)},
+			wantIP: secondIP,
+		},
+		{
+			name: "no matching ready master returns nil",
+			nodes: []types.ValkeyNode{
+				vnode("stopping", firstIP, "9.2", 1000, 300).WithConfig(map[string]string{"replica-priority": "0"}),
+			},
+			mnodes: []*vkcli.SentinelMonitorNode{mnode(firstIP)},
+			wantIP: "",
+		},
+	}
+
+	mon := &SentinelMonitor{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inst := testutil.NewFakeFailoverInstance(&v1alpha1.Failover{}).WithNodes(tt.nodes...)
+			got := mon.masterPicking(context.Background(), inst, tt.mnodes)
+			if tt.wantIP == "" {
+				assert.Nil(t, got)
+			} else {
+				require.NotNil(t, got)
+				assert.Equal(t, tt.wantIP, got.IP)
+			}
 		})
 	}
 }

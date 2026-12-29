@@ -156,6 +156,11 @@ func NewCommand(ctx context.Context) *cli.Command {
 						EnvVars: []string{"MONITOR_OPERATOR_SECRET_NAME"},
 					},
 					&cli.StringFlag{
+						Name:    "monitor-acl-config",
+						Usage:   "Monitor acl config map name",
+						EnvVars: []string{"MONITOR_ACL_CONFIGMAP_NAME"},
+					},
+					&cli.StringFlag{
 						Name:  "name",
 						Usage: "Monitor name",
 						Value: "mymaster",

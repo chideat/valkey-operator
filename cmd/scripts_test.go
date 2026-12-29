@@ -333,3 +333,210 @@ func TestFailoverScriptLookupEndsBeforeTheStartupProbe(t *testing.T) {
 			longest, ends)
 	}
 }
+
+// startScript starts one of the entrypoint scripts with container paths rewritten into a temp dir.
+func startScript(t *testing.T, scriptName, helper, server string, env ...string) (dir string, cmd *exec.Cmd) {
+	t.Helper()
+	dir = t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	script, err := os.ReadFile(scriptName)
+	if err != nil {
+		t.Fatalf("read %s: %v", scriptName, err)
+	}
+	var paths []string
+	for _, name := range []string{"/opt/", "/etc/", "/tmp/", "/data/", "/account/"} {
+		paths = append(paths, name, dir+name)
+	}
+	write(scriptName, strings.NewReplacer(paths...).Replace(string(script)))
+	write("opt/valkey-helper", "#!/bin/sh\n"+helper+"\n")
+	write("bin/valkey-server", "#!/bin/sh\n"+server+"\n")
+	write("etc/valkey/valkey.conf", "maxmemory 0\n")
+	write("etc/valkey/sentinel.conf", "port 26379\n")
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write("output", "")
+
+	output, err := os.OpenFile(filepath.Join(dir, "output"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command("sh", filepath.Join(dir, scriptName))
+	cmd.Env = append(os.Environ(), "PATH="+dir+"/bin:"+os.Getenv("PATH"),
+		"POD_NAME=vk-demo-0", "POD_IP=10.0.0.9", "POD_IPS=10.0.0.9", "ACL_CONFIGMAP_NAME=")
+	cmd.Env = append(cmd.Env, env...)
+	cmd.Stdout, cmd.Stderr = output, output
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %s: %v", scriptName, err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = output.Close()
+		if content, err := os.ReadFile(filepath.Join(dir, "output")); err == nil && t.Failed() {
+			t.Logf("output of %s:\n%s", scriptName, content)
+		}
+	})
+	return dir, cmd
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		} else if !errors.Is(err, fs.ErrNotExist) || time.Now().After(end) {
+			t.Fatalf("file %s did not appear: %v", path, err)
+		}
+	}
+}
+
+// Like run_failover.sh, run_cluster.sh is PID 1 and must end on SIGTERM while waiting on
+// valkey-helper rather than continuing to start valkey-server.
+func TestClusterScriptEndsWhenItIsStopped(t *testing.T) {
+	for _, call := range []string{"cluster heal", "helper generate acl"} {
+		t.Run("during "+call, func(t *testing.T) {
+			dir, cmd := startScript(t, "run_cluster.sh",
+				`case "$*" in "`+call+`"*) touch "$0.called"; exec sleep 60 ;; esac`,
+				`touch "`+`$0`+`.started"`,
+				"ACL_CONFIGMAP_NAME=acl")
+			waitForFile(t, filepath.Join(dir, "opt/valkey-helper.called"))
+
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan struct{})
+			go func() {
+				_ = cmd.Wait()
+				close(ended)
+			}()
+			select {
+			case <-ended:
+			case <-time.After(10 * time.Second):
+				t.Fatal("run_cluster.sh goes on for 10 seconds after SIGTERM")
+			}
+			if got := cmd.ProcessState.ExitCode(); got != 143 {
+				t.Errorf("exit code %d, want 143", got)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "bin/valkey-server.started")); err == nil {
+				t.Error("valkey-server was started after SIGTERM")
+			}
+		})
+	}
+}
+
+// run_sentinel.sh must end on SIGTERM during sentinel merge-config, and once valkey-server
+// starts, valkey-server must replace /bin/sh as the main process so SIGTERM reaches it directly
+// while stdout still masks auth-pass.
+func TestSentinelScriptSIGTERMAndLogMasking(t *testing.T) {
+	t.Run("stops during sentinel merge-config", func(t *testing.T) {
+		dir, cmd := startScript(t, "run_sentinel.sh",
+			`case "$*" in "sentinel merge-config"*) touch "$0.called"; exec sleep 60 ;; esac`,
+			`touch "$0.started"`)
+		waitForFile(t, filepath.Join(dir, "opt/valkey-helper.called"))
+
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		ended := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(ended)
+		}()
+		select {
+		case <-ended:
+		case <-time.After(10 * time.Second):
+			t.Fatal("run_sentinel.sh goes on for 10 seconds after SIGTERM")
+		}
+		if got := cmd.ProcessState.ExitCode(); got != 143 {
+			t.Errorf("exit code %d, want 143", got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "bin/valkey-server.started")); err == nil {
+			t.Error("valkey-server was started after SIGTERM")
+		}
+	})
+
+	t.Run("valkey-server receives SIGTERM directly and auth-pass is masked", func(t *testing.T) {
+		dir, cmd := startScript(t, "run_sentinel.sh",
+			`exit 0`,
+			`trap 'echo "sentinel shutdown auth-pass shutdown-secret"; exit 0' TERM
+echo "sentinel set mymaster auth-pass live-secret"
+echo "$$" > "$0.pid"
+while :; do sleep 1; done`)
+		pidFile := filepath.Join(dir, "bin/valkey-server.pid")
+		waitForFile(t, pidFile)
+
+		pidBytes, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverPID, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+		if err != nil {
+			t.Fatalf("parse server pid %q: %v", string(pidBytes), err)
+		}
+		if serverPID != cmd.Process.Pid {
+			t.Errorf("valkey-server PID = %d, want %d (must replace sh via exec)", serverPID, cmd.Process.Pid)
+		}
+
+		// Live output must stream and be masked before valkey-server exits.
+		var liveOutput string
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			b, _ := os.ReadFile(filepath.Join(dir, "output"))
+			liveOutput = string(b)
+			if strings.Contains(liveOutput, "sentinel set mymaster auth-pass ******") {
+				break
+			}
+		}
+		if !strings.Contains(liveOutput, "sentinel set mymaster auth-pass ******") {
+			t.Errorf("live masked auth-pass not flushed before exit:\n%s", liveOutput)
+		}
+		if strings.Contains(liveOutput, "live-secret") {
+			t.Errorf("plaintext live auth-pass leaked in output:\n%s", liveOutput)
+		}
+
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		ended := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(ended)
+		}()
+		select {
+		case <-ended:
+		case <-time.After(10 * time.Second):
+			t.Fatal("valkey-server did not exit within 10 seconds after SIGTERM")
+		}
+		if got := cmd.ProcessState.ExitCode(); got != 0 {
+			t.Errorf("exit code %d, want 0 from trapped server", got)
+		}
+		// wait briefly for background sed to flush after FIFO EOF
+		var output string
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			b, _ := os.ReadFile(filepath.Join(dir, "output"))
+			output = string(b)
+			if strings.Contains(output, "sentinel shutdown auth-pass ******") {
+				break
+			}
+		}
+		if !strings.Contains(output, "sentinel shutdown auth-pass ******") {
+			t.Errorf("masked shutdown auth-pass not found in output:\n%s", output)
+		}
+		if strings.Contains(output, "shutdown-secret") {
+			t.Errorf("plaintext shutdown auth-pass leaked in output:\n%s", output)
+		}
+	})
+}
