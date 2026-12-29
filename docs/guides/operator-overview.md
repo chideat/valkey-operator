@@ -59,16 +59,16 @@ Valkey Operator is a production-grade Kubernetes operator that automates the dep
 
 ## Supported Valkey Versions
 
-| Valkey Version | Kubernetes Versions | Status    |
-|----------------|---------------------|-----------|
-| 7.2.x          | 1.33, 1.34, 1.35    | ✅ Stable  |
-| 8.0.x          | 1.33, 1.34, 1.35    | ✅ Stable  |
-| 8.1.x          | 1.33, 1.34, 1.35    | ✅ Stable  |
-| 9.0.x          | 1.33, 1.34, 1.35    | ✅ Stable  |
-| 9.1.x          | 1.33, 1.34, 1.35    | ✅ Stable  |
-| 9.2.x          | 1.33, 1.34, 1.35    | ✅ Stable  |
+| Valkey Version | Kubernetes Versions    | Status    |
+|----------------|------------------------|-----------|
+| 7.2.x          | 1.34, 1.35, 1.36, 1.37 | ✅ Stable  |
+| 8.0.x          | 1.34, 1.35, 1.36, 1.37 | ✅ Stable  |
+| 8.1.x          | 1.34, 1.35, 1.36, 1.37 | ✅ Stable  |
+| 9.0.x          | 1.34, 1.35, 1.36, 1.37 | ✅ Stable  |
+| 9.1.x          | 1.34, 1.35, 1.36, 1.37 | ✅ Stable  |
+| 9.2.x          | 1.34, 1.35, 1.36, 1.37 | ✅ Stable  |
 
-The v2.1.0 release candidate passed the end-to-end suite on Kubernetes v1.33.12 and v1.34.11 (kind) for Valkey 7.2 to 9.1, and on Kubernetes v1.35.6 for Valkey 7.2, 8.1 and 9.1. Valkey 9.2 support came after v2.1.0.
+The v2.1.2 release candidate passed the end-to-end suite on Kubernetes v1.37.0 (kind, cert-manager v1.22.0) for Valkey 7.2 to 9.1, and on Kubernetes v1.34.11, v1.35.8 and v1.36.4 for Valkey 9.1. Valkey 9.2 support is on main only (not in v2.1.2).
 
 ## Use Cases
 
