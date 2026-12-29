@@ -2,30 +2,37 @@
 
 ## What is Valkey Operator?
 
-Valkey Operator is a production-grade Kubernetes operator that automates the deployment, management, and operation of [Valkey](https://valkey.io/) instances in Kubernetes clusters. Valkey is a high-performance data structure server that serves as a drop-in replacement for Redis.
+Valkey Operator is a production-grade Kubernetes operator that automates the deployment, management, and operation of [Valkey](https://valkey.io/) instances in Kubernetes clusters. Valkey is an open source, high-performance key-value data store forked from Redis OSS 7.2.
 
 ## Key Features
 
 ### Multi-Architecture Support
-- **Cluster Mode**: Deploy and manage Valkey cluster instances with automatic sharding and replication
-- **Failover Mode**: High-availability failover using Valkey Sentinel
-- **Replica Mode**: Standalone or primary-replica architecture
-- **Standalone Sentinel**: Deploy standalone sentinel instances for monitoring external Valkey deployments
+
+A single `Valkey` custom resource (`rds.valkey.buf.red/v1alpha1`) deploys and manages all three data-plane architectures, while the `Sentinel` resource (`valkey.buf.red/v1alpha1`) runs standalone Sentinel deployments:
+
+- **Cluster Mode (`arch: cluster`)**: Sharded Valkey Cluster across 16384 hash slots with automatic slot allocation, online rebalancing, and primary-replica failover per shard
+- **Failover Mode (`arch: failover`)**: High-availability primary-replica topology monitored by embedded or external (`sentinelReference`) Valkey Sentinel nodes
+- **Replica Mode (`arch: replica`)**: Standalone primary or primary-replica topology without Sentinel, with primary tracking managed by the operator
+- **Standalone Sentinel (`kind: Sentinel`)**: Independent Sentinel instances for monitoring external or shared Valkey deployments
 
 ### Production-Ready Features
-- **High Availability**: Automatic failover and recovery mechanisms
-- **Scaling**: Online scale up/down operations without downtime
-- **Version Upgrades**: Graceful rolling updates with minimal service disruption
-- **Persistent Storage**: Configurable persistent volumes with retention policies
-- **Security**: TLS encryption, ACL support, network policies
-- **Monitoring**: Built-in Prometheus exporter integration
+
+- **High Availability**: Automated failover, quorum management, primary handover on shutdown, and per-StatefulSet PodDisruptionBudgets
+- **Online Scaling**: Online shard scale up/down with live slot migration in Cluster mode, and online replica scaling across all architectures
+- **Version Upgrades**: Graceful rolling updates across supported Valkey releases with version-aware configuration rendering (downgrades are blocked by admission validation)
+- **Persistent Storage**: Configurable PersistentVolumeClaims with automatic capacity sizing (2x memory limit when omitted) and optional `delete-pvc` cleanup finalizer
+- **Security**: Built-in TLS via cert-manager, declarative ACL management (`User` CRD) with auto-generated passwords and `password-sha256` support, and Pod Security Standards (`restricted`) container defaults
+- **Networking**: `ClusterIP`, `NodePort` (with deterministic port assignment and conflict checks), and `LoadBalancer` services with IPv4/IPv6 support
+- **Monitoring**: Built-in Prometheus exporter sidecar (`oliver006/redis_exporter`, enabled by default on port `9121`)
+- **Customization**: Safe strategic merge patching of generated StatefulSets, PodDisruptionBudgets, and Services via `spec.overwrites`
 
 ### Kubernetes Native
-- **Custom Resource Definitions (CRDs)**: Native Kubernetes API integration
-- **Controller Pattern**: Declarative configuration with continuous reconciliation
-- **RBAC Integration**: Fine-grained permission control
-- **Service Discovery**: Automatic service creation and management
-- **Resource Management**: CPU/memory limits and requests
+
+- **Custom Resource Definitions (CRDs)**: Native Kubernetes APIs (`Valkey`, `Cluster`, `Failover`, `Sentinel`, `User`)
+- **Controller & Actor Engine**: Declarative reconciliation driven by a rule-based operations engine and idempotent actors
+- **RBAC Integration**: Automatic per-namespace ServiceAccount and RBAC wiring for pod helper containers
+- **Service Discovery**: Automatic creation and lifecycle management of client, headless, readwrite/readonly, metrics, and per-pod Services
+- **Resource Management**: Guaranteed QoS guidance, automatic `maxmemory` and `repl-backlog-size` calculation from container limits, plus `nodeSelector`, `tolerations`, and pod anti-affinity
 
 ## Architecture
 
@@ -37,13 +44,14 @@ Valkey Operator is a production-grade Kubernetes operator that automates the dep
 ├─────────────────────────────────────────────────────────────┤
 │  ┌─────────────────┐    ┌─────────────────┐                │
 │  │  Valkey         │    │   Valkey        │                │
-│  │  Operator       │    │   Instances     │                │
+│  │  Operator       │    │   Resources     │                │
 │  │  Controller     │    │                 │                │
 │  │                 │    │ ┌─────────────┐ │                │
-│  │ ┌─────────────┐ │    │ │   Cluster   │ │                │
-│  │ │ Reconciler  │ │    │ │  Failover   │ │                │
-│  │ │   Engine    │ │◄──►│ │  Sentinel   │ │                │
-│  │ └─────────────┘ │    │ │    User     │ │                │
+│  │ ┌─────────────┐ │    │ │   Valkey    │ │                │
+│  │ │ Reconciler  │ │    │ │  (Cluster / │ │                │
+│  │ │  & OpEngine │ │◄──►│ │  Failover)  │ │                │
+│  │ └─────────────┘ │    │ │  Sentinel   │ │                │
+│  │                 │    │ │    User     │ │                │
 │  │                 │    │ └─────────────┘ │                │
 │  └─────────────────┘    └─────────────────┘                │
 └─────────────────────────────────────────────────────────────┘
@@ -51,11 +59,11 @@ Valkey Operator is a production-grade Kubernetes operator that automates the dep
 
 ### Controller Responsibilities
 
-1. **Resource Management**: Creates and manages Kubernetes resources (StatefulSets, Services, ConfigMaps, Secrets)
-2. **Configuration Synchronization**: Ensures Valkey configurations match desired state
-3. **Health Monitoring**: Continuously monitors cluster health and triggers recovery actions
-4. **Scaling Operations**: Handles horizontal scaling of clusters and failover groups
-5. **Version Management**: Orchestrates rolling updates and version upgrades
+1. **Resource Management**: Creates and reconciles StatefulSets, Services, ConfigMaps, Secrets, PodDisruptionBudgets, and cert-manager Certificates
+2. **Configuration Synchronization**: Validates `customConfigs` against the target Valkey version, applies mutable directives live via `CONFIG SET`, and rolls pods only for startup-only settings
+3. **Health Monitoring**: Continuously checks cluster topology, slot health, replication links, and Sentinel quorum, triggering automated recovery when needed
+4. **Scaling Operations**: Orchestrates horizontal scaling of cluster shards (including online slot migration) and shard replicas
+5. **Version Management**: Orchestrates rolling upgrades across supported Valkey versions while keeping configuration compatible with the lowest running node version
 
 ## Supported Valkey Versions
 
@@ -74,43 +82,47 @@ The v2.1.2 release candidate passed the end-to-end suite on Kubernetes v1.37.0 (
 
 ### Development and Testing
 - Quick setup of Valkey instances for application development
-- Ephemeral instances with easy cleanup
-- Multiple isolated environments
+- Ephemeral instances backed by `emptyDir` when `spec.storage` is omitted
+- Multiple isolated instances across namespaces
 
 ### Production Workloads
-- High-availability data stores with automatic failover
-- Distributed caching layers with consistent hashing
+- High-availability data stores with Sentinel failover or Cluster sharding
+- Distributed caching layers with consistent hash-slot partitioning
 - Session stores for web applications
 - Message queues and pub/sub systems
 
 ### Multi-tenant Environments
-- Isolated Valkey instances per tenant
-- Resource quotas and limits
-- Network isolation with policies
+- Dedicated Valkey instances per tenant or namespace
+- Per-instance ResourceQuotas, ACL `User` isolation, and TLS encryption
+- Network isolation when paired with Kubernetes NetworkPolicies
 
 ## Comparison with Alternatives
 
 ### vs. Helm Charts
-- **Operator**: Continuous reconciliation, automated operations, self-healing
-- **Helm**: One-time deployment, manual operations, limited automation
+- **Operator**: Continuous reconciliation, automated failover/rebalancing, self-healing, live config updates
+- **Helm**: One-time templating and deployment, manual day-2 operations
 
 ### vs. Managed Services
-- **Operator**: Full control, Kubernetes-native, cost-effective
-- **Managed**: Less control, vendor lock-in, potentially higher cost
+- **Operator**: Full control over configuration and topology, Kubernetes-native, no cloud vendor lock-in
+- **Managed**: Less control, vendor lock-in, typically higher ongoing cost
 
 ### vs. Manual Deployment
-- **Operator**: Automated, consistent, best practices built-in
-- **Manual**: Error-prone, time-consuming, requires deep expertise
+- **Operator**: Automated, repeatable, built-in operational safeguards (handover, quorum checks, config validation)
+- **Manual**: Error-prone, time-consuming, requires deep operational maintenance
 
 ## Getting Started
 
 ### Quick Installation
 
-```bash
-# Install the operator (requires cert-manager for webhook TLS)
-kubectl apply -k https://github.com/chideat/valkey-operator/config/default
+Install the operator with Helm (requires [cert-manager](https://cert-manager.io/docs/installation/) for admission webhook TLS; see the [User Guide](user-guide.md#installing-the-operator) for Kustomize and custom Helm options):
 
-# Deploy a simple valkey
+```bash
+# Install the operator via Helm
+helm install valkey-operator oci://ghcr.io/chideat/charts/valkey-operator \
+  --namespace valkey-system --create-namespace
+
+# Deploy a 3-shard Valkey Cluster (1 primary + 1 replica per shard)
+# Requires at least 2 schedulable nodes; set replicasOfShard: 1 on a single-node cluster.
 cat <<EOF | kubectl apply -f -
 apiVersion: rds.valkey.buf.red/v1alpha1
 kind: Valkey
@@ -119,17 +131,17 @@ metadata:
   namespace: default
 spec:
   arch: cluster
-  version: "8.0"
+  version: "9.1"
   replicas:
     shards: 3
-    replicasOfShard: 1
+    replicasOfShard: 2
   resources:
     requests:
-      memory: "1Gi"
+      memory: "512Mi"
       cpu: "500m"
     limits:
-      memory: "2Gi"
-      cpu: "1000m"
+      memory: "512Mi"
+      cpu: "500m"
 EOF
 
 # Check status
@@ -138,10 +150,10 @@ kubectl get valkey quickstart -w
 
 ### Next Steps
 
-1. Read the [User Guide](../guides/user-guide.md) for detailed usage instructions
-2. Explore [API Reference](../api/index.md) for configuration options
-3. Check [Examples](../examples/README.md) for common deployment patterns
-4. Review [Best Practices](../guides/best-practices.md) for production deployments
+1. Read the [User Guide](user-guide.md) for installation, configuration, monitoring, security, and `spec.overwrites`
+2. Follow [Deploy Valkey Cluster on Kubernetes](valkey-cluster-on-kubernetes.md) or [Deploy Valkey Sentinel on Kubernetes](valkey-sentinel-on-kubernetes.md)
+3. Review [Best Practices](best-practices.md) for production deployments
+4. Explore the [API Reference](../api/index.md), [Examples](../examples/README.md), and [FAQ](../faq.md)
 
 ## Community and Support
 

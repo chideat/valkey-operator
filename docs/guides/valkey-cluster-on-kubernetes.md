@@ -11,12 +11,14 @@ Valkey Operator runs a Valkey Cluster from one `Valkey` resource with `arch: clu
 
 ## Before you start
 
-- A Kubernetes cluster, version 1.34 or later, with at least as many schedulable nodes as there are pods in one shard. By default the operator puts the pods of a shard on different nodes, so that a node failure takes at most one copy of each slot with it.
+- A Kubernetes cluster, version 1.34 or later, with at least as many schedulable nodes as there are pods in one shard. By default the operator applies `AntiAffinityInShard`, placing the pods of a shard on different nodes so that a node failure takes at most one copy of each slot with it.
 - Valkey Operator installed; see [Installing the Operator](user-guide.md#installing-the-operator).
 
 ## Create the instance
 
-```yaml title="valkey-cluster.yaml"
+Save the manifest below as `valkey-cluster.yaml`:
+
+```yaml
 apiVersion: rds.valkey.buf.red/v1alpha1
 kind: Valkey
 metadata:
@@ -31,7 +33,7 @@ spec:
     replicasOfShard: 2
   resources:
     requests:
-      cpu: 250m
+      cpu: 500m
       memory: 512Mi
     limits:
       cpu: 500m
@@ -50,8 +52,11 @@ The instance is ready when its `STATUS` is `Ready`.
 | Resource | Name | Purpose |
 |---|---|---|
 | StatefulSet | `drc-my-valkey-cluster-0` to `-2` | One per shard: its primary and replicas |
-| Service | `my-valkey-cluster` | Port 6379 on every node, to start a client from |
+| PodDisruptionBudget | `drc-my-valkey-cluster-0` to `-2` | One per shard (`maxUnavailable: 1` by default) |
+| Service | `my-valkey-cluster` | Port `6379` (`client`) on every node to bootstrap clients, plus port `9121` (`metrics`) when the exporter is enabled |
 | Secret | `cluster-acl-my-valkey-cluster-default-secret` | The password of the `default` user |
+
+The operator also creates a headless Service per shard (`my-valkey-cluster-0` to `-2`), per-pod Services (`drc-my-valkey-cluster-<shard>-<index>`), and ConfigMaps for `valkey.conf`, ACLs, and `nodes.conf` sync.
 
 ## Connect
 
@@ -68,14 +73,13 @@ valkey-cli -c -h my-valkey-cluster -a "$PASSWORD" --no-auth-warning SET greeting
 valkey-cli -c -h my-valkey-cluster -a "$PASSWORD" --no-auth-warning CLUSTER INFO
 ```
 
-!!! note
-    Operator releases after v2.1.0 generate the `default` user's password. See [Passwords](user-guide.md#passwords) for when it starts to be required and how to change it.
+> **Note:** Operator releases after v2.1.0 generate the `default` user's password. See [Passwords](user-guide.md#passwords) for when it starts to be required and how to change it.
 
-The nodes announce their pod addresses, which only clients inside the Kubernetes cluster can reach. For clients outside it, set `spec.access.serviceType` to `NodePort` or `LoadBalancer`, and the nodes announce addresses that those clients can reach instead.
+The nodes announce their pod addresses, which only clients inside the Kubernetes cluster can reach. For clients outside it, set `spec.access.serviceType` to `NodePort` (optionally with explicit ports in `spec.access.ports`) or `LoadBalancer`, and the nodes announce addresses that those clients can reach instead.
 
 ## Add or remove shards
 
-Change `spec.replicas.shards`. While the operator moves slots to the new shards, or off the shards being removed, the instance shows `Rebalancing`. Clients keep working during the move: a cluster-aware client follows the redirects.
+Change `spec.replicas.shards` (minimum `3`, maximum `128`). While the operator moves slots to the new shards, or off the shards being removed, the instance shows `Rebalancing`. Clients keep working during the move: a cluster-aware client follows the redirects. To add or remove replicas within each shard, change `spec.replicas.replicasOfShard` (`1` to `5`).
 
 ```bash
 kubectl patch valkey my-valkey-cluster --type merge -p '{"spec":{"replicas":{"shards":4}}}'
@@ -84,10 +88,11 @@ kubectl get valkey my-valkey-cluster -w
 
 ## Upgrade
 
-Change `spec.version` to a newer supported version, and the operator rolls the pods over to it. The supported versions are listed in the [Operator Overview](operator-overview.md#supported-valkey-versions).
+Change `spec.version` to a newer supported version, and the operator rolls the pods over to it with graceful primary handover. Version downgrades are rejected by the admission webhook. The supported versions are listed in the [Operator Overview](operator-overview.md#supported-valkey-versions).
 
 ## Next steps
 
-- [User Guide](user-guide.md) for storage, monitoring, TLS and customizing the generated resources.
-- [Valkey Sentinel on Kubernetes](valkey-sentinel-on-kubernetes.md) when one primary with replicas is enough.
+- [User Guide](user-guide.md) for storage, monitoring, TLS, and customizing generated resources
+- [Best Practices](best-practices.md) for production sizing, security, and operational procedures
+- [Valkey Sentinel on Kubernetes](valkey-sentinel-on-kubernetes.md) when one primary with replicas is enough
 - [FAQ](../faq.md)
