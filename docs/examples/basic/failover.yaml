@@ -4,27 +4,30 @@ metadata:
   name: valkey-failover
   namespace: default
 spec:
-  # Valkey version, supports 7.2, 8.0, 8.1, 8.2, 9.0
-  version: "8.0"
+  # Supported Valkey versions: 7.2, 8.0, 8.1, 9.0, 9.1, 9.2
+  version: "9.1"
 
-  # Valkey architecture, supports cluster, failover, replica
+  # Supported architectures: cluster, failover, replica
   arch: failover
 
-  # Failover configuration
+  # Failover runs 1 shard; replicasOfShard counts total pods including the primary (1 primary + 1 replica).
+  # Requires at least 3 schedulable nodes by default for the 3 Sentinel pods' hostname anti-affinity.
   replicas:
     shards: 1
     replicasOfShard: 2
 
-  # Resource allocation for Valkey
+  # Guaranteed QoS (equal requests and limits) avoids admission warnings and OOM eviction
   resources:
     requests:
-      memory: "256Mi"
-      cpu: "100m"
+      memory: "512Mi"
+      cpu: "200m"
     limits:
       memory: "512Mi"
       cpu: "200m"
 
-  # Sentinel configuration
+  # Embedded Sentinel configuration.
+  # When sentinel.access.defaultPasswordSecret is omitted, the admission webhook sets it to
+  # sentinel-acl-valkey-failover-default-secret and the operator generates the Secret automatically.
   sentinel:
     replicas: 3
     quorum: 2
@@ -34,16 +37,16 @@ spec:
       parallel-syncs: "1"
     resources:
       requests:
-        memory: "128Mi"
-        cpu: "50m"
+        memory: "256Mi"
+        cpu: "200m"
       limits:
         memory: "256Mi"
-        cpu: "100m"
+        cpu: "200m"
 
-  # Network access
+  # Network access (propagated automatically to the embedded Sentinel)
   access:
     serviceType: ClusterIP
 
-  # Basic Valkey configuration
+  # Valkey configuration directives
   customConfigs:
     maxmemory-policy: "allkeys-lru"

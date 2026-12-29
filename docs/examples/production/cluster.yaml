@@ -2,81 +2,90 @@ apiVersion: rds.valkey.buf.red/v1alpha1
 kind: Valkey
 metadata:
   name: production-cluster
+  namespace: default
 spec:
-  # Valkey version, supports 7.2, 8.0, 8.1, 8.2, 9.0
-  version: "8.0"
-  
-  # Valkey architecture, supports cluster, failover, replica
+  # Supported Valkey versions: 7.2, 8.0, 8.1, 9.0, 9.1, 9.2
+  version: "9.1"
+
+  # Supported architectures: cluster, failover, replica
   arch: cluster
 
-  # Production cluster sizing
+  # 6 shards with 2 pods per shard (primary included: 1 primary + 1 replica per shard, 12 pods total)
   replicas:
-    shards: 6                    # 6 shards for better distribution
-    replicasOfShard: 2          # A primary and a replica per shard for HA
-  
-  # Production resource allocation
+    shards: 6
+    replicasOfShard: 2
+
+  # Guaranteed QoS (equal requests and limits) avoids admission warnings and OOM eviction.
+  # The operator computes maxmemory automatically from limits.memory (70% by default, 80% for noeviction).
   resources:
     requests:
       memory: "4Gi"
       cpu: "2000m"
     limits:
-      memory: "8Gi"
-      cpu: "4000m"
-  
-  # Persistent storage with retention
+      memory: "4Gi"
+      cpu: "2000m"
+
+  # Persistent storage. Replace storageClassName with a StorageClass in your cluster.
+  # PVCs are kept after Valkey CR deletion by default unless the delete-pvc finalizer is set.
   storage:
     storageClassName: fast-ssd
     capacity: 50Gi
     accessMode: ReadWriteOnce
-    retainAfterDeleted: true
-  
-  # LoadBalancer for external access
+
+  # External access with TLS via cert-manager.
+  # Requires cert-manager and an existing ClusterIssuer named my-cluster-issuer,
+  # plus a cluster LoadBalancer controller (use ClusterIP for in-cluster access only).
   access:
     serviceType: LoadBalancer
-  
-  # Production Valkey configuration
+    enableTLS: true
+    certIssuer: my-cluster-issuer
+    certIssuerType: ClusterIssuer
+
+  # Production Valkey configuration directives (operator-managed directives such as
+  # bind, port, protected-mode, requirepass, aclfile, and syslog-* are omitted).
   customConfigs:
     # Memory management
     maxmemory-policy: "allkeys-lru"
     maxmemory-samples: "10"
-    
-    # Persistence configuration
-    save: "900 1 300 10 60 10000"  # RDB snapshots
+
+    # Persistence (RDB snapshots)
+    save: "900 1 300 10 60 10000"
     stop-writes-on-bgsave-error: "yes"
     rdbcompression: "yes"
     rdbchecksum: "yes"
-    
+
     # Network configuration
     tcp-keepalive: "300"
     tcp-backlog: "511"
     timeout: "300"
-    
-    # Security
-    protected-mode: "yes"
-    
-    # Performance tuning
+
+    # Server loop and logging
     hz: "10"
-    dynamic-hz: "yes"
-    
-    # Logging
     loglevel: "notice"
-    syslog-enabled: "yes"
-    syslog-ident: "valkey-cluster"
-  
-  # Monitoring with Prometheus exporter
+
+  # Prometheus exporter sidecar (enabled by default; set disable: true to turn off)
   exporter:
     resources:
       requests:
-        memory: "64Mi"
+        memory: "128Mi"
         cpu: "50m"
       limits:
-        memory: "128Mi"
+        memory: "384Mi"
         cpu: "100m"
-  
-  # Anti-affinity for high availability
+
+  # Pod SecurityContext (matches the operator's default restricted PSA settings)
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 999
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+
+  # Pod anti-affinity policy (AntiAffinity, AntiAffinityInShard, SoftAntiAffinity)
   affinityPolicy: AntiAffinity
-  
-  # Tolerations for dedicated nodes
+
+  # Optional: customize tolerations and nodeSelector for dedicated nodes in your cluster
   tolerations:
     - key: "valkey"
       operator: "Equal"
@@ -86,8 +95,7 @@ spec:
       operator: "Equal"
       value: "true"
       effect: "NoSchedule"
-  
-  # Node selection for performance
+
   nodeSelector:
     node-type: "memory-optimized"
     storage-type: "ssd"

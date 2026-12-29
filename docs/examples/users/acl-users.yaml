@@ -1,8 +1,57 @@
+# Prerequisites:
+# 1. Target Valkey instance `valkey-cluster` (arch: cluster) must already exist in namespace `default`
+#    (for example: `kubectl apply -f docs/examples/basic/cluster.yaml`).
+# 2. Password Secrets are placed BEFORE User resources so single-file `kubectl apply -f` passes
+#    the User admission webhook.
+# 3. Replace the example passwords below before production use. Plaintext `password` values must be
+#    8-32 characters containing letters, digits, and at least one special character from ~!@#$%^&*()-_=+?
+#    Alternatively, store a 64-character hex SHA-256 digest under the `password-sha256` key instead of `password`.
+
+apiVersion: v1
+kind: Secret
+metadata:
+  name: readonly-user-password
+  namespace: default
+type: Opaque
+stringData:
+  password: "ReadOnlyPass123!"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: app-user-password
+  namespace: default
+type: Opaque
+stringData:
+  password: "AppUserPass123!"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cache-user-password
+  namespace: default
+type: Opaque
+stringData:
+  password: "CacheUserPass123!"
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: monitoring-user-password
+  namespace: default
+type: Opaque
+stringData:
+  password: "MonitorPass123!"
+
+---
 apiVersion: valkey.buf.red/v1alpha1
 kind: User
 metadata:
   name: readonly-user
-  namespace: valkey-system
+  namespace: default
 spec:
   accountType: custom
   arch: cluster
@@ -10,14 +59,14 @@ spec:
   passwordSecrets:
     - readonly-user-password
   aclRules: "+@read ~*"
-  instanceName: my-cluster
+  instanceName: valkey-cluster
 
 ---
 apiVersion: valkey.buf.red/v1alpha1
 kind: User
 metadata:
   name: app-user
-  namespace: valkey-system
+  namespace: default
 spec:
   accountType: custom
   arch: cluster
@@ -25,14 +74,14 @@ spec:
   passwordSecrets:
     - app-user-password
   aclRules: "+@all -@dangerous ~app:* &notifications:*"
-  instanceName: my-cluster
+  instanceName: valkey-cluster
 
 ---
 apiVersion: valkey.buf.red/v1alpha1
 kind: User
 metadata:
   name: cache-user
-  namespace: valkey-system
+  namespace: default
 spec:
   accountType: custom
   arch: cluster
@@ -40,14 +89,14 @@ spec:
   passwordSecrets:
     - cache-user-password
   aclRules: "+@read +@write -@dangerous -flushall -flushdb ~cache:*"
-  instanceName: my-cluster
+  instanceName: valkey-cluster
 
 ---
 apiVersion: valkey.buf.red/v1alpha1
 kind: User
 metadata:
   name: monitoring-user
-  namespace: valkey-system
+  namespace: default
 spec:
   accountType: custom
   arch: cluster
@@ -55,45 +104,4 @@ spec:
   passwordSecrets:
     - monitoring-user-password
   aclRules: "+info +ping +client +config|get ~*"
-  instanceName: my-cluster
-
----
-# Secrets for user passwords
-apiVersion: v1
-kind: Secret
-metadata:
-  name: readonly-user-password
-  namespace: valkey-system
-type: Opaque
-data:
-  password: cmVhZG9ubHlwYXNzd29yZA==  # readonlypassword
-
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: app-user-password
-  namespace: valkey-system
-type: Opaque
-data:
-  password: YXBwdXNlcnBhc3N3b3Jk  # appuserpassword
-
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: cache-user-password
-  namespace: valkey-system
-type: Opaque
-data:
-  password: Y2FjaGV1c2VycGFzc3dvcmQ=  # cacheuserpassword
-
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: monitoring-user-password
-  namespace: valkey-system
-type: Opaque
-data:
-  password: bW9uaXRvcmluZ3Bhc3N3b3Jk  # monitoringpassword
+  instanceName: valkey-cluster
