@@ -112,16 +112,17 @@ replacements:
           delimiter: '/'
           index: 1
           create: true
-  - source: # Add cert-manager annotation to the webhook Service
+  - source: # Add cert-manager DNS names from the webhook Service
       kind: Service
       version: v1
       name: webhook-service
-      fieldPath: .metadata.name # namespace of the service
+      fieldPath: .metadata.name # name of the service
     targets:
       - select:
           kind: Certificate
           group: cert-manager.io
           version: v1
+          name: serving-cert
         fieldPaths:
           - .spec.dnsNames.0
           - .spec.dnsNames.1
@@ -139,6 +140,43 @@ replacements:
           kind: Certificate
           group: cert-manager.io
           version: v1
+          name: serving-cert
+        fieldPaths:
+          - .spec.dnsNames.0
+          - .spec.dnsNames.1
+        options:
+          delimiter: '.'
+          index: 1
+          create: true
+  - source: # Add cert-manager DNS names from the metrics Service
+      kind: Service
+      version: v1
+      name: controller-manager-metrics-service
+      fieldPath: .metadata.name # name of the service
+    targets:
+      - select:
+          kind: Certificate
+          group: cert-manager.io
+          version: v1
+          name: metrics-certs
+        fieldPaths:
+          - .spec.dnsNames.0
+          - .spec.dnsNames.1
+        options:
+          delimiter: '.'
+          index: 0
+          create: true
+  - source:
+      kind: Service
+      version: v1
+      name: controller-manager-metrics-service
+      fieldPath: .metadata.namespace # namespace of the service
+    targets:
+      - select:
+          kind: Certificate
+          group: cert-manager.io
+          version: v1
+          name: metrics-certs
         fieldPaths:
           - .spec.dnsNames.0
           - .spec.dnsNames.1

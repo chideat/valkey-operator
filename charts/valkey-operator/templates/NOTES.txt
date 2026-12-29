@@ -34,7 +34,7 @@ automatically provisioned for the webhook server.
 {{- end }}
 
 To create a Valkey cluster instance:
-  kubectl apply -f https://raw.githubusercontent.com/chideat/valkey-operator/main/config/samples/v1alpha1_cluster.yaml
+  kubectl apply -f https://raw.githubusercontent.com/chideat/valkey-operator/main/docs/examples/basic/cluster.yaml
 
 For more information on using the Valkey Operator, visit:
   https://github.com/chideat/valkey-operator
