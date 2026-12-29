@@ -27,7 +27,6 @@ import (
 	"github.com/chideat/valkey-operator/api/core"
 	rdsv1alpha1 "github.com/chideat/valkey-operator/api/rds/v1alpha1"
 	"github.com/chideat/valkey-operator/api/v1alpha1"
-	"github.com/chideat/valkey-operator/internal/util"
 	security "github.com/chideat/valkey-operator/pkg/security/password"
 	"github.com/chideat/valkey-operator/pkg/types/user"
 
@@ -41,6 +40,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 // isVersionSkipped returns true if the given version is in the SKIP_VERSIONS list.
@@ -290,7 +290,7 @@ func commonAdditionalSpecs(archLabel string) []Spec {
 func newClusterExtraInstance(version string, accessType corev1.ServiceType) *rdsv1alpha1.Valkey {
 	inst := &rdsv1alpha1.Valkey{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("cluster-extra-%s", strings.ReplaceAll(version, ".", "-")),
+			Name:      fmt.Sprintf("cluster-extra-%s-%s", strings.ReplaceAll(version, ".", "-"), accessSuffix(accessType)),
 			Namespace: testNamespace,
 		},
 		Spec: rdsv1alpha1.ValkeySpec{
@@ -334,7 +334,7 @@ func newClusterExtraInstance(version string, accessType corev1.ServiceType) *rds
 func newFailoverExtraInstance(version string, accessType corev1.ServiceType) *rdsv1alpha1.Valkey {
 	inst := &rdsv1alpha1.Valkey{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("failover-extra-%s", strings.ReplaceAll(version, ".", "-")),
+			Name:      fmt.Sprintf("failover-extra-%s-%s", strings.ReplaceAll(version, ".", "-"), accessSuffix(accessType)),
 			Namespace: testNamespace,
 		},
 		Spec: rdsv1alpha1.ValkeySpec{
@@ -381,7 +381,7 @@ func newFailoverExtraInstance(version string, accessType corev1.ServiceType) *rd
 func newReplicaExtraInstance(version string, accessType corev1.ServiceType) *rdsv1alpha1.Valkey {
 	inst := &rdsv1alpha1.Valkey{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("replica-extra-%s", strings.ReplaceAll(version, ".", "-")),
+			Name:      fmt.Sprintf("replica-extra-%s-%s", strings.ReplaceAll(version, ".", "-"), accessSuffix(accessType)),
 			Namespace: testNamespace,
 		},
 		Spec: rdsv1alpha1.ValkeySpec{
@@ -485,7 +485,7 @@ func init() {
 				}
 				inst := &rdsv1alpha1.Valkey{
 					ObjectMeta: metav1.ObjectMeta{
-						Name:      "cluster-upgrade-81-90",
+						Name:      fmt.Sprintf("cluster-upgrade-81-90-%s", accessSuffix(accessType)),
 						Namespace: testNamespace,
 					},
 					Spec: rdsv1alpha1.ValkeySpec{
@@ -569,7 +569,7 @@ func init() {
 				}
 				inst := &rdsv1alpha1.Valkey{
 					ObjectMeta: metav1.ObjectMeta{
-						Name:      "cluster-upgrade-90-91",
+						Name:      fmt.Sprintf("cluster-upgrade-90-91-%s", accessSuffix(accessType)),
 						Namespace: testNamespace,
 					},
 					Spec: rdsv1alpha1.ValkeySpec{
@@ -786,12 +786,12 @@ func init() {
 						By("setting a first password")
 						secret := &corev1.Secret{
 							ObjectMeta: metav1.ObjectMeta{
-								Name:            fmt.Sprintf("%s-sentinel-password", inst.GetName()),
-								Namespace:       inst.GetNamespace(),
-								OwnerReferences: util.BuildOwnerReferences(inst),
+								Name:      fmt.Sprintf("%s-sentinel-password", inst.GetName()),
+								Namespace: inst.GetNamespace(),
 							},
 							Data: map[string][]byte{"password": []byte(valkeyDefaultSenPassword)},
 						}
+						Expect(controllerutil.SetControllerReference(inst, secret, k8sClient.Scheme())).To(Succeed())
 						Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 						nameSentinelPassword(ctx, inst, secret.GetName())
 						waitSentinelPassword(ctx, inst)
