@@ -48,7 +48,7 @@ The pods in each shard, the primary included (valid range: `1` to `5`). `replica
 
 ## Does it set a password?
 
-Yes, for new instances, starting with the releases after v2.1.0. The operator generates a password for the `default` user and, for `arch: failover` with embedded Sentinel, one for the Sentinel nodes, and keeps them in Secrets. See [Passwords](guides/user-guide.md#passwords).
+On `main` and releases after `v2.1.x`, yes, for new instances: the operator generates a password for the `default` user and, for `arch: failover` with embedded Sentinel, one for the Sentinel nodes, and keeps them in Secrets. On `v2.1.x`, new instances do not generate `default` or Sentinel passwords automatically and connect without a password unless configured via a `User` CR or `spec.sentinel.access.defaultPasswordSecret`. See [Passwords](guides/user-guide.md#passwords).
 
 ## How do I change a password?
 

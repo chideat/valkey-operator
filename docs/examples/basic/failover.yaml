@@ -26,8 +26,9 @@ spec:
       cpu: "200m"
 
   # Embedded Sentinel configuration.
-  # When sentinel.access.defaultPasswordSecret is omitted, the admission webhook sets it to
-  # sentinel-acl-valkey-failover-default-secret and the operator generates the Secret automatically.
+  # On main / releases after v2.1.x, omitting sentinel.access.defaultPasswordSecret defaults it to
+  # sentinel-acl-valkey-failover-default-secret and auto-generates that Secret.
+  # On v2.1.x, embedded Sentinel runs without a password unless defaultPasswordSecret is set.
   sentinel:
     replicas: 3
     quorum: 2

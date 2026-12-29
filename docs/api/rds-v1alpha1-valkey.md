@@ -82,7 +82,7 @@ Used by `spec.sentinel` when `arch: failover`. `SentinelSettings` embeds [`Senti
 - `sentinel.image` is set automatically from `spec.version`.
 - `sentinel.resources` defaults to `200m` CPU / `256Mi` memory (both requests and limits) when limits are unset.
 - `sentinel.access.serviceType`, `ipFamilyPrefer`, `enableTLS`, `certIssuer`, and `certIssuerType` are propagated from `spec.access` on every create/update so Valkey and Sentinel stay aligned.
-- On create, if `sentinel.access.defaultPasswordSecret` is empty, the webhook sets it to `sentinel-acl-<name>-default-secret` and the controller automatically generates that Secret with a random 32-character password. If you specify a custom Secret name, it must already exist with a plaintext `password` key meeting password policy (`password-sha256` is not accepted).
+- On `main` and releases after `v2.1.x`, if `sentinel.access.defaultPasswordSecret` is empty on create, the webhook sets it to `sentinel-acl-<name>-default-secret` and the controller automatically generates that Secret with a random 32-character password (on `v2.1.x`, leaving it empty starts embedded Sentinel without a password). If you specify a custom Secret name, it must already exist with a plaintext `password` key meeting password policy (`password-sha256` is not accepted).
 - `sentinel.customConfigs` is validated against known directives for `spec.version` (`user` and `role` are permitted on Sentinel because Sentinel does not load an ACL file).
 - `sentinel.overwrites` is allowed only on `arch: failover` with embedded Sentinel (rejected on `cluster`, `replica`, or when `sentinelReference` is set).
 

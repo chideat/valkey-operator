@@ -70,7 +70,7 @@ The operator labels the current primary with `valkey.buf.red/role=master` and th
 
 ## Get the passwords
 
-The operator generates two passwords for a new instance and keeps them in Secrets:
+On `main` and releases after `v2.1.x`, the operator generates two passwords for a new instance and keeps them in Secrets:
 
 | Password | Secret |
 |---|---|
@@ -78,11 +78,14 @@ The operator generates two passwords for a new instance and keeps them in Secret
 | The Sentinel nodes | `sentinel-acl-my-valkey-default-secret` |
 
 ```bash
-PASSWORD=$(kubectl get secret failover-acl-my-valkey-default-secret -o jsonpath='{.data.password}' | base64 -d)
-SENTINEL_PASSWORD=$(kubectl get secret sentinel-acl-my-valkey-default-secret -o jsonpath='{.data.password}' | base64 -d)
+# On v2.1.x, these Secrets are not created automatically (empty values below).
+PASSWORD=$(kubectl get secret failover-acl-my-valkey-default-secret \
+  -o jsonpath='{.data.password}' --ignore-not-found | base64 -d)
+SENTINEL_PASSWORD=$(kubectl get secret sentinel-acl-my-valkey-default-secret \
+  -o jsonpath='{.data.password}' --ignore-not-found | base64 -d)
 ```
 
-> **Note:** Operator releases after v2.1.0 generate these passwords. See [Passwords](user-guide.md#passwords) for when the `default` user starts to require its password, how to change it, and how to use a Secret of your own. The password of the Sentinel nodes is changed in another way, by naming another Secret: see [The sentinel nodes](user-guide.md#the-sentinel-nodes) before you do.
+> **Note:** Auto-generated `default` and embedded Sentinel passwords are available on `main` and releases after `v2.1.x`. On `v2.1.x`, these Secrets are not created automatically and both Valkey and Sentinel connect without a password unless configured via a `User` CR or `spec.sentinel.access.defaultPasswordSecret`. See [Passwords](user-guide.md#passwords) for when the `default` user starts to require its password, how to change it, and how to use a Secret of your own. The password of the Sentinel nodes is changed in another way, by naming another Secret: see [The sentinel nodes](user-guide.md#the-sentinel-nodes) before you do.
 
 ## Connect
 
@@ -95,6 +98,7 @@ kubectl run valkey-client --rm -it --restart=Never --image valkey/valkey:9.1 \
   --env PASSWORD="$PASSWORD" --env SENTINEL_PASSWORD="$SENTINEL_PASSWORD" -- sh
 
 # In the client pod: ask Sentinel for the primary, then write to it.
+# On v2.1.x (empty PASSWORD / SENTINEL_PASSWORD), omit -a ... --no-auth-warning.
 valkey-cli -h rfs-my-valkey -p 26379 -a "$SENTINEL_PASSWORD" --no-auth-warning \
   SENTINEL get-master-addr-by-name mymaster
 valkey-cli -h rfr-my-valkey-readwrite -a "$PASSWORD" --no-auth-warning SET greeting hello

@@ -21,7 +21,7 @@ A single `Valkey` custom resource (`rds.valkey.buf.red/v1alpha1`) deploys and ma
 - **Online Scaling**: Online shard scale up/down with live slot migration in Cluster mode, and online replica scaling across all architectures
 - **Version Upgrades**: Graceful rolling updates across supported Valkey releases with version-aware configuration rendering (downgrades are blocked by admission validation)
 - **Persistent Storage**: Configurable PersistentVolumeClaims with automatic capacity sizing (2x memory limit when omitted) and optional `delete-pvc` cleanup finalizer
-- **Security**: Built-in TLS via cert-manager, declarative ACL management (`User` CRD) with auto-generated passwords and `password-sha256` support, and Pod Security Standards (`restricted`) container defaults
+- **Security**: Built-in TLS via cert-manager, declarative ACL management (`User` CRD) with `password-sha256` support (and auto-generated `default` / embedded Sentinel passwords on `main` / releases after `v2.1.x`), and Pod Security Standards (`restricted`) container defaults
 - **Networking**: `ClusterIP`, `NodePort` (with deterministic port assignment and conflict checks), and `LoadBalancer` services with IPv4/IPv6 support
 - **Monitoring**: Built-in Prometheus exporter sidecar (`oliver006/redis_exporter`, enabled by default on port `9121`)
 - **Customization**: Safe strategic merge patching of generated StatefulSets, PodDisruptionBudgets, and Services via `spec.overwrites`
@@ -76,7 +76,7 @@ A single `Valkey` custom resource (`rds.valkey.buf.red/v1alpha1`) deploys and ma
 | 9.1.x          | 1.34, 1.35, 1.36, 1.37 | ✅ Stable  |
 | 9.2.x          | 1.34, 1.35, 1.36, 1.37 | ✅ Stable  |
 
-The v2.1.2 release candidate passed the end-to-end suite on Kubernetes v1.37.0 (kind, cert-manager v1.22.0) for Valkey 7.2 to 9.1, and on Kubernetes v1.34.11, v1.35.8 and v1.36.4 for Valkey 9.1. Valkey 9.2 support is on main only (not in v2.1.2).
+The v2.1.2 release candidate passed the end-to-end suite on Kubernetes v1.37.0 (kind, cert-manager v1.22.0) for Valkey 7.2 to 9.1, and on Kubernetes v1.34.11, v1.35.8 and v1.36.4 for Valkey 9.1. Valkey 9.2 support and auto-generated `default` / embedded Sentinel passwords are on `main` only (not in `v2.1.2`).
 
 ## Use Cases
 

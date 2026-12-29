@@ -4,7 +4,7 @@
 
 The `User` resource (`valkey.buf.red/v1alpha1`, plural `users`, short name `vku`, namespace-scoped) declaratively manages Valkey Access Control List (ACL) accounts and synchronizes them to both running Valkey nodes (`ACL SETUSER` / `ACL DELUSER`) and the instance's ACL ConfigMap.
 
-For every Valkey instance, the operator automatically creates two built-in `User` resources: `operator` (`accountType: system`) for internal management and `default` (`accountType: custom`) for client access.
+For every Valkey instance, the operator automatically creates the built-in `operator` `User` resource (`accountType: system`) for internal management, and on `main` / releases after `v2.1.x` also auto-creates a `default` `User` resource (`accountType: custom`) with a generated password for client access (on `v2.1.x`, create a `default` `User` yourself if you want password authentication for `default`).
 
 `kubectl get vku` displays the columns: `Instance`, `username`, `phase`, and `Age`.
 

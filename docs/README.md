@@ -27,8 +27,8 @@ Choose the reading path that matches what you want to do:
 - **Deterministic Rule-Engine & Actor Reconciliation**: A rule engine inspects live topology and pod health and dispatches idempotent actors to handle setup, live config updates, account sync, slot rebalancing, pod healing, and Sentinel monitoring convergence.
 - **Zero-Downtime Online Cluster Scaling**: Add or remove shards online while clients stay connected; the operator coordinates slot states while an in-pod `agent` sidecar migrates keys, syncs `nodes.conf` to per-pod ConfigMaps, and resumes cleanly across restarts.
 - **Data-Safe Rolling Upgrades & Primary Handover**: Changing `spec.version` rolls pods forward safely with version-compatible config rendering, controlled `preStop` primary handover, data-copy protection before failover, and startup guards that prevent an empty node from displacing a node with data.
-- **Hardened Sentinel Lifecycle**: Supports embedded Sentinel (with automatic password generation and full-quorum calculation) or external Sentinel (`sentinelReference`), split-brain convergence, `auth-pass` log redaction, and zero-downtime Sentinel password rotation.
-- **Security by Default**: Runs Valkey pods under Kubernetes `restricted` Pod Security Standards, auto-generates `default` and internal `operator` credentials, supports declarative `User` ACLs (including SHA-256 secrets and multi-Secret rotation), and automates end-to-end TLS with [cert-manager](https://cert-manager.io/).
+- **Hardened Sentinel Lifecycle**: Supports embedded Sentinel (with automatic password generation on `main` / releases after `v2.1.x` and full-quorum calculation) or external Sentinel (`sentinelReference`), split-brain convergence, `auth-pass` log redaction, and zero-downtime Sentinel password rotation.
+- **Security by Default**: Runs Valkey pods under Kubernetes `restricted` Pod Security Standards, auto-generates internal `operator` credentials (plus `default` user credentials on `main` / releases after `v2.1.x`), supports declarative `User` ACLs (including SHA-256 secrets and multi-Secret rotation), and automates end-to-end TLS with [cert-manager](https://cert-manager.io/).
 - **Safe `spec.overwrites` Escape Hatch**: Apply strategic merge patches to generated `StatefulSet`, `PodDisruptionBudget`, and `Service` objects with strict validation and guardrails protecting operator-managed fields.
 - **Flexible Networking & Built-In Observability**: Supports `ClusterIP`, `NodePort` (with explicit port/range assignment and conflict validation), `LoadBalancer`, IPv4/IPv6 family preference, automatic `PodDisruptionBudget`s, and a built-in Prometheus `redis_exporter` sidecar (`:9121/metrics`) on Valkey data pods.
 
@@ -90,7 +90,7 @@ helm install valkey-operator oci://ghcr.io/chideat/charts/valkey-operator \
 # Wait for the operator to become ready
 kubectl -n valkey-system rollout status deployment/valkey-operator
 
-# Deploy a 3-shard Valkey Cluster (1 primary + 1 replica per shard; requires >= 2 nodes).
+# Deploy a 3-shard Valkey Cluster (1 primary + 1 replica per shard; requires >= 2 schedulable nodes).
 # On a single-node test cluster, try basic/standalone.yaml instead.
 kubectl apply -f https://raw.githubusercontent.com/chideat/valkey-operator/main/docs/examples/basic/cluster.yaml
 
@@ -98,6 +98,8 @@ kubectl apply -f https://raw.githubusercontent.com/chideat/valkey-operator/main/
 kubectl get valkey valkey-cluster -w
 ```
 
+> **Release scope:** The OCI chart installs the latest stable release (`v2.1.2`). To test unreleased `main` features (Valkey `9.2`, auto-generated `default` and embedded Sentinel passwords), install from a local checkout with `helm install valkey-operator ./charts/valkey-operator --namespace valkey-system --create-namespace` (or use Kustomize `config/default` below, which tracks `:latest`).
+>
 > To manage webhook certificates externally without cert-manager, pass `--set certManager.enabled=false --set webhook.caBundle=<base64-ca-pem>` and supply the webhook TLS Secret. See [Installing the Operator](guides/user-guide.md#installing-the-operator) for offline rendering and custom Helm values.
 
 ### Using Kustomize
@@ -126,7 +128,7 @@ kubectl get valkey valkey-cluster -w
 | 9.1.x          | 1.34, 1.35, 1.36, 1.37 | Supported |
 | 9.2.x          | 1.34, 1.35, 1.36, 1.37 | Supported |
 
-The `v2.1.2` release candidate passed the end-to-end suite on Kubernetes `v1.37.0` (`kind`, `cert-manager` `v1.22.0`) for Valkey `7.2` to `9.1`, and on Kubernetes `v1.34.11`, `v1.35.8`, and `v1.36.4` for Valkey `9.1`. Valkey `9.2` support is on `main` only (not in `v2.1.2`).
+The `v2.1.2` release candidate passed the end-to-end suite on Kubernetes `v1.37.0` (`kind`, `cert-manager` `v1.22.0`) for Valkey `7.2` to `9.1`, and on Kubernetes `v1.34.11`, `v1.35.8`, and `v1.36.4` for Valkey `9.1`. Valkey `9.2` support and auto-generated `default` / embedded Sentinel passwords are on `main` only (not in `v2.1.2`).
 
 ---
 

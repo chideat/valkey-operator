@@ -54,7 +54,7 @@ The instance is ready when its `STATUS` is `Ready`.
 | StatefulSet | `drc-my-valkey-cluster-0` to `-2` | One per shard: its primary and replicas |
 | PodDisruptionBudget | `drc-my-valkey-cluster-0` to `-2` | One per shard (`maxUnavailable: 1` by default) |
 | Service | `my-valkey-cluster` | Port `6379` (`client`) on every node to bootstrap clients, plus port `9121` (`metrics`) when the exporter is enabled |
-| Secret | `cluster-acl-my-valkey-cluster-default-secret` | The password of the `default` user |
+| Secret | `cluster-acl-my-valkey-cluster-default-secret` | The password of the `default` user (created on `main` / releases after `v2.1.x`) |
 
 The operator also creates a headless Service per shard (`my-valkey-cluster-0` to `-2`), per-pod Services (`drc-my-valkey-cluster-<shard>-<index>`), and ConfigMaps for `valkey.conf`, ACLs, and `nodes.conf` sync.
 
@@ -63,17 +63,21 @@ The operator also creates a headless Service per shard (`my-valkey-cluster-0` to
 A cluster-aware client connects to any node, learns from it which node holds which slots, and then talks to each node directly. Get the password, then try it from inside the cluster:
 
 ```bash
-PASSWORD=$(kubectl get secret cluster-acl-my-valkey-cluster-default-secret -o jsonpath='{.data.password}' | base64 -d)
+# On main and releases after v2.1.x, retrieve the auto-generated default user password.
+# On v2.1.x, this Secret does not exist and default connects without a password.
+PASSWORD=$(kubectl get secret cluster-acl-my-valkey-cluster-default-secret \
+  -o jsonpath='{.data.password}' --ignore-not-found | base64 -d)
 
 kubectl run valkey-client --rm -it --restart=Never --image valkey/valkey:9.1 \
   --env PASSWORD="$PASSWORD" -- sh
 
 # In the client pod: -c follows the cluster's redirects to the node that owns a key.
+# On v2.1.x (empty PASSWORD), omit -a "$PASSWORD" --no-auth-warning.
 valkey-cli -c -h my-valkey-cluster -a "$PASSWORD" --no-auth-warning SET greeting hello
 valkey-cli -c -h my-valkey-cluster -a "$PASSWORD" --no-auth-warning CLUSTER INFO
 ```
 
-> **Note:** Operator releases after v2.1.0 generate the `default` user's password. See [Passwords](user-guide.md#passwords) for when it starts to be required and how to change it.
+> **Note:** Auto-generated `default` user passwords are available on `main` and releases after `v2.1.x`. On `v2.1.x`, `cluster-acl-my-valkey-cluster-default-secret` is not created automatically and the `default` user connects without a password unless configured via a `User` CR. See [Passwords](user-guide.md#passwords) for when it starts to be required and how to change it.
 
 The nodes announce their pod addresses, which only clients inside the Kubernetes cluster can reach. For clients outside it, set `spec.access.serviceType` to `NodePort` (optionally with explicit ports in `spec.access.ports`) or `LoadBalancer`, and the nodes announce addresses that those clients can reach instead.
 

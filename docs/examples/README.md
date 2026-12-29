@@ -31,7 +31,7 @@ A 3-shard Valkey Cluster (`arch: cluster`) with 2 pods per shard (1 primary and 
 
 ### [Valkey Failover](./basic/failover.yaml)
 
-A Sentinel-managed HA deployment (`arch: failover`) with 1 primary, 1 replica (`replicasOfShard: 2`), and 3 embedded Sentinel pods (`quorum: 2`). The operator automatically generates Secrets for both the `default` Valkey user and Sentinel authentication.
+A Sentinel-managed HA deployment (`arch: failover`) with 1 primary, 1 replica (`replicasOfShard: 2`), and 3 embedded Sentinel pods (`quorum: 2`). On `main` and releases after `v2.1.x`, the operator automatically generates Secrets for both the `default` Valkey user and Sentinel authentication (on `v2.1.x`, both connect without a password unless configured via a `User` CR or `spec.sentinel.access.defaultPasswordSecret`).
 
 ### [Standalone Sentinel](./basic/standalone-sentinel.yaml)
 
@@ -62,15 +62,15 @@ kubectl apply -f docs/examples/basic/cluster.yaml
 kubectl get valkey valkey-cluster -w
 ```
 
-Retrieve the operator-generated password for the `default` user:
+On `main` and releases after `v2.1.x`, retrieve the operator-generated password for the `default` user (on `v2.1.x`, these Secrets are not created automatically and instances connect without a password unless configured via a `User` CR or `spec.sentinel.access.defaultPasswordSecret`):
 
 ```bash
 # Cluster instances use cluster-acl-<name>-default-secret
 kubectl get secret cluster-acl-valkey-cluster-default-secret \
-  -o jsonpath='{.data.password}' | base64 -d && echo
+  -o jsonpath='{.data.password}' --ignore-not-found | base64 -d && echo
 ```
 
-For `failover` (and `replica`) instances, retrieve the Valkey `default` user password from `failover-acl-<name>-default-secret` and, for `failover`, the embedded Sentinel password from `sentinel-acl-<name>-default-secret`.
+For `failover` (and `replica`) instances on `main` / releases after `v2.1.x`, retrieve the Valkey `default` user password from `failover-acl-<name>-default-secret` and, for `failover`, the embedded Sentinel password from `sentinel-acl-<name>-default-secret`.
 
 Apply custom ACL users once `valkey-cluster` exists:
 

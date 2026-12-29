@@ -18,7 +18,7 @@ It supports Valkey 7.2, 8.0, 8.1, 9.0, 9.1 and 9.2 on Kubernetes 1.34 to 1.37. I
 - Data-safe rolling version upgrades (downgrades blocked at admission), controlled `preStop` primary handover, and startup guards preventing empty-node promotion over peers with data.
 - Embedded or external (`sentinelReference`) Valkey Sentinel lifecycle with quorum safeguards, log redaction, and zero-downtime Sentinel password rotation.
 - Per-version `customConfigs` validation (`7.2`–`9.2`) with live `CONFIG SET` reloads and restart only for startup-only settings.
-- `restricted` Pod Security Standards defaults, auto-generated `default` and `operator` credentials, cert-manager TLS (client, replication, cluster bus, Sentinel, exporter), ClusterIP/NodePort/LoadBalancer + IPv4/IPv6 access, built-in `redis_exporter` Prometheus sidecar (`:9121/metrics`) on Valkey data pods, automatic `PodDisruptionBudget`s, and guarded `spec.overwrites` patches.
+- `restricted` Pod Security Standards defaults, auto-generated `operator` credentials (plus `default` user and embedded Sentinel credentials on `main` / releases after `v2.1.x`), cert-manager TLS (client, replication, cluster bus, Sentinel, exporter), ClusterIP/NodePort/LoadBalancer + IPv4/IPv6 access, built-in `redis_exporter` Prometheus sidecar (`:9121/metrics`) on Valkey data pods, automatic `PodDisruptionBudget`s, and guarded `spec.overwrites` patches.
 
 ## Docs
 

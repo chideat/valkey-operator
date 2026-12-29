@@ -42,7 +42,8 @@ spec:
     certIssuer: my-cluster-issuer
     certIssuerType: ClusterIssuer
 
-  # Embedded Sentinel cluster (auto-generates password Secret sentinel-acl-production-failover-default-secret)
+  # Embedded Sentinel cluster (on main / releases after v2.1.x, auto-generates password Secret
+  # sentinel-acl-production-failover-default-secret; on v2.1.x, set sentinel.access.defaultPasswordSecret explicitly)
   sentinel:
     replicas: 3
     quorum: 2

@@ -27,7 +27,7 @@ High-level unified API (recommended entry point):
 Lower-level and supporting APIs:
 
 - `Sentinel` — Standalone Sentinel cluster (can be created directly, or owned by `Failover`).
-- `User` — Valkey ACL user management (can be created directly for an existing instance; the operator also auto-creates `default` and `operator` users).
+- `User` — Valkey ACL user management (can be created directly for an existing instance; the operator also auto-creates the internal `operator` user, and on `main` / releases after `v2.1.x` the `default` user).
 - `Cluster` — Managed child resource created by `Valkey` (`arch: cluster`).
 - `Failover` — Managed child resource created by `Valkey` (`arch: failover` or `arch: replica`).
 

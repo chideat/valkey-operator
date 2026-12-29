@@ -47,7 +47,7 @@ helm install valkey-operator oci://ghcr.io/chideat/charts/valkey-operator \
   --namespace valkey-system --create-namespace
 ```
 
-From a checkout of the repository, `charts/valkey-operator` installs the chart of that checkout instead.
+From a checkout of the repository, `helm install valkey-operator ./charts/valkey-operator --namespace valkey-system --create-namespace` installs the chart of that checkout instead (on `main`, this tracks `:latest` and includes unreleased features such as Valkey `9.2` and auto-generated `default` / embedded Sentinel passwords).
 
 > **Prerequisites:** [cert-manager](https://cert-manager.io/docs/installation/) must be installed. cert-manager integration is enabled by default (`certManager.enabled=true`), and a preflight check aborts `helm install` if the `certificates.cert-manager.io` CRD is missing.
 
@@ -61,7 +61,7 @@ helm template valkey-operator oci://ghcr.io/chideat/charts/valkey-operator \
 
 To keep admission webhooks enabled without cert-manager, supply your own base64-encoded CA bundle via `--set certManager.enabled=false --set webhook.caBundle=<base64-ca>` and create the TLS Secret `<fullname>-webhook-server-cert` (for example `valkey-operator-webhook-server-cert`) in the operator namespace before the pod starts.
 
-> **Note:** Setting `--set webhook.enabled=false` omits the webhook Kubernetes manifests and cert-manager resources, but the Helm chart does not set `ENABLE_WEBHOOKS=false` on the manager container (so the manager binary still expects webhook TLS certificates unless `ENABLE_WEBHOOKS=false` is configured in the Deployment). Running without admission webhooks also disables defaulting (automatic IP family detection, exporter/sentinel defaults, and automatic Sentinel password generation) and admission validation.
+> **Note:** Setting `--set webhook.enabled=false` omits the webhook Kubernetes manifests and cert-manager resources, but the Helm chart does not set `ENABLE_WEBHOOKS=false` on the manager container (so the manager binary still expects webhook TLS certificates unless `ENABLE_WEBHOOKS=false` is configured in the Deployment). Running without admission webhooks also disables defaulting (automatic IP family detection, exporter/sentinel defaults, and automatic Sentinel password generation on `main` / releases after `v2.1.x`) and admission validation.
 
 ##### Customizing the Helm installation
 
@@ -109,7 +109,7 @@ kubectl delete crd clusters.valkey.buf.red failovers.valkey.buf.red \
 kubectl apply -k https://github.com/chideat/valkey-operator/config/default
 ```
 
-> **Note:** `config/manager/kustomization.yaml` pins a default image tag in Git; for versioned releases, prefer the Helm chart or override the image in your own Kustomize overlay.
+> **Note:** `config/default` on `main` tracks the `:latest` operator image; for pinned stable releases, prefer the Helm chart or override the image in your own Kustomize overlay.
 
 ### Verify Installation
 
@@ -207,7 +207,7 @@ spec:
       cpu: 250m
 ```
 
-Clients connect with the password the operator generates for the `default` user, and for a failover instance also with the one for the sentinel nodes; see [Passwords](#passwords).
+On `main` and releases after `v2.1.x`, clients connect with the password the operator generates for the `default` user, and for a failover instance also with the one for the embedded sentinel nodes (on `v2.1.x`, instances start without a `default` or Sentinel password unless configured via a `User` CR or `spec.sentinel.access.defaultPasswordSecret`); see [Passwords](#passwords).
 
 ## Architecture Overview
 
@@ -554,11 +554,11 @@ The operator checks again when it applies the patches, because some reach it unc
 
 ### Passwords
 
-The operator generates a password for the `default` user of every instance it creates and, on the failover architecture, for its sentinel nodes. Instances created by an earlier version of the operator keep what they had: the operator does not add a password to a running instance on its own, because every client that connects without one would be locked out.
+On `main` and releases after `v2.1.x`, the operator generates a password for the `default` user of every instance it creates and, on the failover architecture, for its embedded sentinel nodes. On `v2.1.x` (and for instances created by an earlier version of the operator), no `default` or Sentinel password is generated automatically — instances connect without a password unless configured via a `User` CR or `spec.sentinel.access.defaultPasswordSecret`, and upgrading the operator never adds a password to a running instance on its own, because every client that connects without one would be locked out.
 
 #### The default user
 
-A client that connects without a username is the `default` user. For every new instance the operator generates a password for it and creates a `User` resource that holds it:
+A client that connects without a username is the `default` user. On `main` and releases after `v2.1.x`, for every new instance the operator generates a password for it and creates a `User` resource that holds it:
 
 | Architecture | User | Secret with the password |
 |---|---|---|
@@ -626,7 +626,7 @@ Use `printf '%s'`, not `echo`: a trailing newline would become part of the hashe
 
 #### The sentinel nodes
 
-When a failover instance is created with `spec.sentinel.access.defaultPasswordSecret` left empty, it is set to `sentinel-acl-<name>-default-secret`, and the operator generates that Secret before it starts the sentinel nodes. A client that asks the sentinel nodes for the primary needs this password, as well as the default user's for the primary itself. To use a password of your own, name your Secret in `defaultPasswordSecret` when you create the instance. No password is generated when `spec.sentinel.sentinelReference` points to sentinel nodes the operator does not run, or when the admission webhooks are disabled.
+On `main` and releases after `v2.1.x`, when a failover instance is created with `spec.sentinel.access.defaultPasswordSecret` left empty, it is set to `sentinel-acl-<name>-default-secret`, and the operator generates that Secret before it starts the sentinel nodes. On `v2.1.x`, leaving `defaultPasswordSecret` empty starts embedded Sentinel without a password unless you supply your own Secret. A client that asks the sentinel nodes for the primary needs this password, as well as the default user's for the primary itself. To use a password of your own, name your Secret in `defaultPasswordSecret` when you create the instance. No password is generated when `spec.sentinel.sentinelReference` points to sentinel nodes the operator does not run, or when the admission webhooks are disabled.
 
 To change the password of a running instance, name another Secret in `defaultPasswordSecret`. An instance without a password gets its first one the same way, and clearing the field takes the password away. Releases up to v2.1.1 do not apply a first password to a running instance.
 
@@ -754,11 +754,13 @@ kubectl describe nodes
 #### Network Connectivity
 
 ```bash
-# Retrieve the default user password
+# Retrieve the default user password (auto-generated on main / releases after v2.1.x;
+# on v2.1.x this Secret does not exist unless configured via a User CR)
 PASSWORD=$(kubectl get secret cluster-acl-my-valkey-cluster-default-secret \
-  -o jsonpath='{.data.password}' | base64 -d)
+  -o jsonpath='{.data.password}' --ignore-not-found | base64 -d)
 
-# Test cluster topology from a pod (for failover/replica pods use rfr-<name>-0)
+# Test cluster topology from a pod (for failover/replica pods use rfr-<name>-0;
+# omit -a "$PASSWORD" --no-auth-warning if PASSWORD is empty)
 kubectl exec -it drc-my-valkey-cluster-0-0 -c valkey -- \
   valkey-cli -a "$PASSWORD" --no-auth-warning cluster nodes
 # If TLS is enabled, add: --tls --cert /tls/tls.crt --key /tls/tls.key --cacert /tls/ca.crt

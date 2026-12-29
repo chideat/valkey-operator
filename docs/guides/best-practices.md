@@ -157,7 +157,7 @@ access:
 
 Define accounts with `User` resources (`valkey.buf.red/v1alpha1`). The operator writes the ACL file loaded by the nodes and drops `requirepass`, `aclfile`, `masterauth`/`primaryauth`, and `masteruser`/`primaryuser` from `customConfigs`.
 
-- New instances automatically receive a generated password for the `default` user and, on `arch: failover`, for Sentinel nodes (see [Passwords](user-guide.md#passwords)).
+- On `main` and releases after `v2.1.x`, new instances automatically receive a generated password for the `default` user and, on `arch: failover`, for embedded Sentinel nodes; on `v2.1.x`, configure a `User` CR for `default` and `spec.sentinel.access.defaultPasswordSecret` explicitly (see [Passwords](user-guide.md#passwords)).
 - Create the password Secret (using a strong `password` or a `password-sha256` hash; see [Storing only a hash of the password](user-guide.md#storing-only-a-hash-of-the-password)) and deploy the `Valkey` instance before creating custom `User` resources.
 - On Valkey 9.1+, scope application accounts to specific databases with `db=<id>` (see [Database Rules](../api/v1alpha1-user.md#database-rules)). On Valkey 9.2+, you can also control the `pathhash` category.
 
@@ -355,9 +355,11 @@ customConfigs:
 Stream RDB snapshots directly out of a replica pod (or take CSI `VolumeSnapshot`s of the underlying PVCs). Avoid writing dump files to `/tmp` inside the Valkey container: `/tmp` is backed by a `1Mi` in-memory `emptyDir` volume.
 
 ```bash
-# Example: stream an RDB dump from a cluster pod (or rfr-<name>-0 for failover/replica)
+# Example: stream an RDB dump from a cluster pod (or rfr-<name>-0 for failover/replica).
+# The default password Secret is auto-generated on main / releases after v2.1.x;
+# omit -a "$PASSWORD" --no-auth-warning if your v2.1.x instance has no default password.
 PASSWORD=$(kubectl -n valkey-production get secret cluster-acl-prod-valkey-default-secret \
-  -o jsonpath='{.data.password}' | base64 -d)
+  -o jsonpath='{.data.password}' --ignore-not-found | base64 -d)
 
 kubectl -n valkey-production exec drc-prod-valkey-0-0 -c valkey -- \
   valkey-cli -a "$PASSWORD" --no-auth-warning --rdb - > "backup-$(date +%Y%m%d).rdb"
@@ -455,9 +457,10 @@ kubectl -n valkey-production describe cluster prod-valkey
 # View Valkey container logs
 kubectl -n valkey-production logs -l app.kubernetes.io/name=prod-valkey -c valkey --tail=100
 
-# Connect with valkey-cli (for failover/replica pods, use rfr-<name>-0)
+# Connect with valkey-cli (for failover/replica pods, use rfr-<name>-0;
+# omit -a "$PASSWORD" --no-auth-warning if your v2.1.x instance has no default password)
 PASSWORD=$(kubectl -n valkey-production get secret cluster-acl-prod-valkey-default-secret \
-  -o jsonpath='{.data.password}' | base64 -d)
+  -o jsonpath='{.data.password}' --ignore-not-found | base64 -d)
 
 kubectl -n valkey-production exec -it drc-prod-valkey-0-0 -c valkey -- \
   valkey-cli -a "$PASSWORD" --no-auth-warning cluster nodes
