@@ -32,6 +32,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -ldflags
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
 FROM alpine:latest
 
+RUN apk upgrade --no-cache
+
 LABEL org.opencontainers.image.source=https://github.com/chideat/valkey-operator
 
 WORKDIR /
