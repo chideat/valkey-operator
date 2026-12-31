@@ -30,6 +30,15 @@ annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/operator: "true"
   artifacthub.io/operatorCapabilities: Seamless Upgrades
+  # Declared explicitly so Artifact Hub can run Trivy security scans even though
+  # certManager.preflightCheck.enabled aborts offline `helm template` dry-runs.
+  # chart-release.yaml stamps the release tag into this image before packaging.
+  artifacthub.io/images: |
+    - name: valkey-operator
+      image: ghcr.io/chideat/valkey-operator:latest
+      platforms:
+        - linux/amd64
+        - linux/arm64
   artifacthub.io/links: |
     - name: Documentation
       url: https://chideat.github.io/valkey-operator/
