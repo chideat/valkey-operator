@@ -1,5 +1,5 @@
 # Build the manager binary
-FROM golang:1.26 AS builder
+FROM golang:1.27.5 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
@@ -31,6 +31,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -ldflags
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
 FROM alpine:latest
+
+RUN apk upgrade --no-cache
 
 LABEL org.opencontainers.image.source=https://github.com/chideat/valkey-operator
 
