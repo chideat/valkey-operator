@@ -2,8 +2,8 @@ apiVersion: v2
 name: valkey-operator
 description: Kubernetes operator for Valkey that deploys and manages Valkey Cluster, Valkey Sentinel (failover) and replica instances
 type: application
-version: 2.1.2
-appVersion: "v2.1.2"
+version: 2.1.3
+appVersion: "v2.1.3"
 keywords:
   - valkey
   - valkey-cluster
@@ -30,12 +30,18 @@ annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/operator: "true"
   artifacthub.io/operatorCapabilities: Seamless Upgrades
+  artifacthub.io/containsSecurityUpdates: "true"
+  artifacthub.io/changes: |
+    - kind: added
+      description: Add Helm chart README.md, values.schema.json, and Artifact Hub image/CRD metadata
+    - kind: security
+      description: Upgrade Go to 1.27.5, golang.org/x/net to v0.65.0, OpenTelemetry Go modules to v1.48.0, and Alpine runtime packages (0 CVEs in Trivy image scan)
   # Declared explicitly so Artifact Hub can run Trivy security scans even though
   # certManager.preflightCheck.enabled aborts offline `helm template` dry-runs.
   # chart-release.yaml stamps the release tag into this image before packaging.
   artifacthub.io/images: |
     - name: valkey-operator
-      image: ghcr.io/chideat/valkey-operator:latest
+      image: ghcr.io/chideat/valkey-operator:v2.1.3
       platforms:
         - linux/amd64
         - linux/arm64
