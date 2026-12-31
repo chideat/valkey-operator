@@ -58,9 +58,14 @@ jobs:
 
     # The chart version is the tag without its "v", and the operator image tag
     # is the tag itself: the chart passes that tag to the operator as its
-    # version, which picks the actors that run each instance.
+    # version, which picks the actors that run each instance. Also stamp the
+    # release image tag into artifacthub.io/images so Artifact Hub scans the
+    # exact published operator image.
     - name: Package the chart
       run: |
+        if grep -q 'artifacthub\.io/images:' charts/valkey-operator/Chart.yaml; then
+          sed -i "s|image: ghcr\.io/[^/]*/valkey-operator:.*|image: ${OPERATOR_IMAGE}:${RELEASE_VERSION}|" charts/valkey-operator/Chart.yaml
+        fi
         helm lint charts/valkey-operator
         helm package charts/valkey-operator \
           --version "${RELEASE_VERSION#v}" \
@@ -72,6 +77,24 @@ jobs:
     - name: Check the packaged chart
       run: |
         chart="chart-dist/valkey-operator-${RELEASE_VERSION#v}.tgz"
+        if [ -f charts/valkey-operator/README.md ]; then
+          tar -tzf "$chart" | grep -q '^valkey-operator/README\.md$' || {
+            echo "the packaged chart is missing README.md"
+            exit 1
+          }
+        fi
+        if [ -f charts/valkey-operator/values.schema.json ]; then
+          tar -tzf "$chart" | grep -q '^valkey-operator/values\.schema\.json$' || {
+            echo "the packaged chart is missing values.schema.json"
+            exit 1
+          }
+        fi
+        if grep -q 'artifacthub\.io/images:' charts/valkey-operator/Chart.yaml; then
+          tar -xOf "$chart" valkey-operator/Chart.yaml | grep -qF "image: ${OPERATOR_IMAGE}:${RELEASE_VERSION}" || {
+            echo "artifacthub.io/images does not reference ${OPERATOR_IMAGE}:${RELEASE_VERSION}"
+            exit 1
+          }
+        fi
         rendered=$(helm template valkey-operator "$chart" --namespace valkey-system \
           --set certManager.preflightCheck.enabled=false)
         echo "$rendered" | grep -qF "image: ${OPERATOR_IMAGE}:${RELEASE_VERSION}" || {

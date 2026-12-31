@@ -1,0 +1,357 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "Valkey Operator Helm Chart Values",
+  "description": "Configuration schema for the Valkey Operator Helm chart.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "description": "Optional global values passed when used as a subchart."
+    },
+    "nameOverride": {
+      "type": "string",
+      "description": "Override the name of the chart.",
+      "default": ""
+    },
+    "fullnameOverride": {
+      "type": "string",
+      "description": "Override the full name of the chart.",
+      "default": ""
+    },
+    "image": {
+      "type": "object",
+      "description": "Operator container image settings.",
+      "additionalProperties": false,
+      "properties": {
+        "registry": {
+          "type": "string",
+          "description": "Image registry for the operator container.",
+          "default": "ghcr.io"
+        },
+        "repository": {
+          "type": "string",
+          "description": "Image repository for the operator container.",
+          "default": "chideat/valkey-operator"
+        },
+        "tag": {
+          "type": "string",
+          "description": "Image tag for the operator container (defaults to chart appVersion when empty).",
+          "default": ""
+        },
+        "pullPolicy": {
+          "type": "string",
+          "description": "Image pull policy for the operator container.",
+          "enum": ["Always", "IfNotPresent", "Never"],
+          "default": "IfNotPresent"
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "description": "Secrets used to pull private operator images.",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "description": "ServiceAccount configuration for the operator.",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "Whether to create a ServiceAccount.",
+          "default": true
+        },
+        "name": {
+          "type": "string",
+          "description": "Name of the ServiceAccount to use (auto-generated if empty).",
+          "default": ""
+        },
+        "annotations": {
+          "type": "object",
+          "description": "Additional annotations to add to the ServiceAccount.",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "replicaCount": {
+      "type": "integer",
+      "description": "Number of operator controller replicas.",
+      "minimum": 0,
+      "default": 1
+    },
+    "resources": {
+      "type": "object",
+      "description": "CPU and memory requests/limits for the operator container.",
+      "properties": {
+        "limits": {
+          "type": "object",
+          "additionalProperties": {
+            "type": ["string", "number"]
+          }
+        },
+        "requests": {
+          "type": "object",
+          "additionalProperties": {
+            "type": ["string", "number"]
+          }
+        }
+      }
+    },
+    "nodeSelector": {
+      "type": "object",
+      "description": "Node selector labels for scheduling the operator pod.",
+      "default": {},
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "tolerations": {
+      "type": "array",
+      "description": "Tolerations for scheduling the operator pod.",
+      "default": [],
+      "items": {
+        "type": "object"
+      }
+    },
+    "affinity": {
+      "type": "object",
+      "description": "Affinity rules for scheduling the operator pod.",
+      "default": {}
+    },
+    "podAnnotations": {
+      "type": "object",
+      "description": "Extra annotations to add to the operator pod.",
+      "default": {},
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "podLabels": {
+      "type": "object",
+      "description": "Extra labels to add to the operator pod.",
+      "default": {},
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "podSecurityContext": {
+      "type": "object",
+      "description": "Pod-level security context for the operator pod."
+    },
+    "securityContext": {
+      "type": "object",
+      "description": "Container-level security context for the operator manager container."
+    },
+    "terminationGracePeriodSeconds": {
+      "type": "integer",
+      "description": "Termination grace period in seconds for the operator pod.",
+      "minimum": 0,
+      "default": 10
+    },
+    "leaderElect": {
+      "type": "object",
+      "description": "Leader election settings for high-availability operator deployments.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable leader election for the controller manager.",
+          "default": true
+        }
+      }
+    },
+    "webhook": {
+      "type": "object",
+      "description": "Admission webhook settings.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable admission webhooks.",
+          "default": true
+        },
+        "port": {
+          "type": "integer",
+          "description": "Webhook server port.",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 9443
+        },
+        "certPath": {
+          "type": "string",
+          "description": "Directory path where webhook TLS certificates are mounted.",
+          "minLength": 1,
+          "default": "/tmp/k8s-webhook-server/serving-certs"
+        },
+        "caBundle": {
+          "type": "string",
+          "description": "Base64-encoded CA bundle used by the API server when webhook.enabled=true and certManager.enabled=false.",
+          "default": ""
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "description": "Operator metrics endpoint settings.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable the operator metrics endpoint.",
+          "default": true
+        },
+        "bindAddress": {
+          "type": "string",
+          "description": "Bind address for the operator metrics endpoint.",
+          "minLength": 1,
+          "default": ":8443"
+        },
+        "service": {
+          "type": "object",
+          "description": "Metrics Kubernetes Service settings.",
+          "additionalProperties": false,
+          "properties": {
+            "port": {
+              "type": "integer",
+              "description": "Port exposed by the metrics Service.",
+              "minimum": 1,
+              "maximum": 65535,
+              "default": 8443
+            }
+          }
+        }
+      }
+    },
+    "healthProbe": {
+      "type": "object",
+      "description": "Health and readiness probe settings.",
+      "additionalProperties": false,
+      "properties": {
+        "bindAddress": {
+          "type": "string",
+          "description": "Bind address for the health and readiness probes.",
+          "minLength": 1,
+          "default": ":8081"
+        }
+      }
+    },
+    "certManager": {
+      "type": "object",
+      "description": "cert-manager integration settings for admission webhook TLS.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable cert-manager Issuer and Certificate resources for webhook TLS.",
+          "default": true
+        },
+        "preflightCheck": {
+          "type": "object",
+          "description": "Preflight check settings verifying cert-manager CRDs before installation.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Verify certificates.cert-manager.io CRD is present before installing (set false for offline helm template).",
+              "default": true
+            }
+          }
+        }
+      }
+    },
+    "serviceMonitor": {
+      "type": "object",
+      "description": "Prometheus Operator ServiceMonitor settings.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Create a Prometheus ServiceMonitor for the operator.",
+          "default": false
+        },
+        "interval": {
+          "type": "string",
+          "description": "Prometheus scrape interval.",
+          "minLength": 1,
+          "default": "30s"
+        },
+        "scrapeTimeout": {
+          "type": "string",
+          "description": "Prometheus scrape timeout.",
+          "minLength": 1,
+          "default": "10s"
+        },
+        "labels": {
+          "type": "object",
+          "description": "Additional labels for the ServiceMonitor resource.",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "operatorConfig": {
+      "type": "object",
+      "description": "Default container image settings passed to the operator for managed Valkey instances.",
+      "additionalProperties": false,
+      "properties": {
+        "defaultRegistry": {
+          "type": "string",
+          "description": "Default image registry for managed Valkey and exporter images.",
+          "default": ""
+        },
+        "valkeyImageName": {
+          "type": "string",
+          "description": "Default Valkey image name.",
+          "minLength": 1,
+          "default": "valkey/valkey"
+        },
+        "valkeyVersionMap": {
+          "type": "string",
+          "description": "JSON map of supported Valkey versions to custom image tags.",
+          "default": "{}"
+        },
+        "defaultExporterImageName": {
+          "type": "string",
+          "description": "Default Prometheus redis_exporter image name.",
+          "minLength": 1,
+          "default": "oliver006/redis_exporter"
+        },
+        "defaultExporterVersion": {
+          "type": "string",
+          "description": "Default Prometheus redis_exporter image tag.",
+          "minLength": 1,
+          "default": "v1.99.0-alpine"
+        }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "description": "RBAC resource creation settings.",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "type": "boolean",
+          "description": "Whether to create RBAC roles and bindings.",
+          "default": true
+        }
+      }
+    }
+  }
+}

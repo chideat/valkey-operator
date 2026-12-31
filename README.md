@@ -2,7 +2,7 @@
 
 [![Coverage Status](https://coveralls.io/repos/github/chideat/valkey-operator/badge.svg?branch=main)](https://coveralls.io/repos/github/chideat/valkey-operator?branch=main)
 [![Go Report Card](https://goreportcard.com/badge/github.com/chideat/valkey-operator)](https://goreportcard.com/report/github.com/chideat/valkey-operator)
-[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/chideat)](https://artifacthub.io/packages/search?repo=chideat)
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/chideat)](https://artifacthub.io/packages/helm/chideat/valkey-operator)
 
 **Valkey Operator** is a production-ready Kubernetes operator for [Valkey](https://valkey.io/). From a single declarative `Valkey` custom resource, it deploys and manages **Valkey Cluster**, **Valkey Sentinel (failover)**, and **standalone / primary-replica** instances — automating online slot rebalancing, data-safe rolling upgrades, declarative ACLs, TLS via cert-manager, Prometheus observability, and safe resource customization.
 
