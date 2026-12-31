@@ -131,7 +131,25 @@ jobs:
         username: ${{ github.repository_owner }}
         password: ${{ secrets.GH_TOKEN }}
 
-    - name: Build and push Docker image
+    # Build into the local BuildKit cache first so compile errors fail fast
+    # without retrying, while push retries below reuse the cached layers.
+    - name: Build Docker image
+      env:
+        BUILDER: ${{ steps.buildx.outputs.name }}
+      run: |
+        docker buildx build \
+          --builder "$BUILDER" \
+          --file ./Dockerfile \
+          --platform linux/amd64,linux/arm64 \
+          --output type=cacheonly \
+          .
+
+    # GHCR can transiently reject a manifest PUT with "blob unknown to registry"
+    # milliseconds after acknowledging the layer uploads (HTTP 201). Retry the
+    # push from the warm BuildKit cache without rebuilding.
+    - name: Push Docker image
+      id: push
+      continue-on-error: true
       uses: docker/build-push-action@v7
       with:
         file: ./Dockerfile
@@ -139,3 +157,24 @@ jobs:
         push: true
         tags: ghcr.io/${{ github.repository }}:${{ env.VERSION }}-${{ env.BRANCH_NAME }}.g${{ env.COMMIT_SHA }}
         platforms: linux/amd64,linux/arm64
+
+    - name: Retry Docker image push
+      if: steps.push.outcome == 'failure'
+      env:
+        BUILDER: ${{ steps.buildx.outputs.name }}
+      run: |
+        for attempt in 2 3; do
+          delay=$(( (attempt - 1) * 15 ))
+          echo "Push attempt $((attempt - 1)) failed; retrying in ${delay}s..."
+          sleep "$delay"
+          if docker buildx build \
+            --builder "$BUILDER" \
+            --file ./Dockerfile \
+            --platform linux/amd64,linux/arm64 \
+            --attest "type=provenance,mode=max,builder-id=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}" \
+            --tag "ghcr.io/${GITHUB_REPOSITORY}:${VERSION}-${BRANCH_NAME}.g${COMMIT_SHA}" \
+            --push .; then
+            exit 0
+          fi
+        done
+        exit 1
